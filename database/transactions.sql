@@ -1,1 +1,0 @@
--- Database owner: implement according to DATABASE_SPEC.md.
