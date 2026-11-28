@@ -1,7 +1,7 @@
 # DataTrace AI — REST API Contract (`API_CONTRACT.md`)
 
-> **Status:** **PHASE 4 IMPLEMENTATION COMPLETE**
-> Sections 2–5 are implemented and tested. Sections 6–9 (Impact Analysis, Reports, Dashboard) are **PLANNED** — not yet implemented.
+> **Status:** **PHASE 5 IMPLEMENTATION COMPLETE**
+> Sections 2–7 are implemented and tested. Section 8 (Reports, Dashboard) is **PLANNED** — not yet implemented.
 
 ---
 
@@ -484,24 +484,122 @@ Returns data formatted for [React Flow](https://reactflow.dev/) graph visualizat
 
 ---
 
-## 7. Impact Analysis — PLANNED (Not Yet Implemented)
+## 7. Impact Analysis — IMPLEMENTED (`/api/impact`)
 
-> `POST /api/impact/analyze` — Run a non-destructive schema change simulation with recursive CTE impact traversal and risk scoring. Persists results to `proposed_changes`, `risk_assessments`, `impacted_assets`.
+### 7.1 `POST /api/impact/analyze`
+- **Purpose:** Run a **non-destructive** column-level schema change simulation against persisted metadata in `datatrace_db`, compute downstream impacted assets via cycle-safe recursive CTE traversal, score risk using the deterministic weighted formula, and atomically persist `proposed_changes`, `risk_assessments`, `impacted_assets`, and `audit_logs`. Never modifies `ecommerce_db`.
+- **Request Body:**
+  ```json
+  {
+    "target_asset_id": 1,
+    "target_column_id": 1,
+    "change_type": "DELETE_COLUMN",
+    "proposed_details": {
+      "new_column_name": null,
+      "new_data_type": null
+    },
+    "rationale": "Simulating removal of customer_id",
+    "proposed_by": "system"
+  }
+  ```
+  - `target_column_id` is required for `DELETE_COLUMN`, `RENAME_COLUMN`, `MODIFY_TYPE`, and must be `null`/omitted for `ADD_COLUMN`.
+  - For `ADD_COLUMN`, provide `target_column_name` (or `proposed_details.new_column_name`) and `proposed_details.data_type` (or `new_data_type`).
+  - For `RENAME_COLUMN`, provide `proposed_details.new_column_name` (or `new_name`).
+  - For `MODIFY_TYPE`, provide `proposed_details.new_data_type` (or `new_type`).
+- **200 OK:**
+  ```json
+  {
+    "success": true,
+    "data": {
+      "change_id": 1,
+      "assessment_id": 1,
+      "target_asset": {
+        "asset_id": 1,
+        "source_id": 1,
+        "schema_name": "public",
+        "asset_name": "customers",
+        "asset_type": "TABLE",
+        "criticality": "MEDIUM"
+      },
+      "target_column": {
+        "column_id": 1,
+        "column_name": "customer_id",
+        "data_type": "integer",
+        "is_primary_key": true
+      },
+      "proposed_change": {
+        "change_type": "DELETE_COLUMN",
+        "target_column_name": "customer_id",
+        "change_details": {
+          "previous_data_type": "integer",
+          "is_nullable": false
+        },
+        "rationale": "Simulating removal of customer_id",
+        "proposed_by": "system"
+      },
+      "risk_score": 86,
+      "risk_level": "HIGH",
+      "counts": {
+        "direct": 2,
+        "indirect": 3,
+        "total": 5
+      },
+      "max_traversal_depth": 2,
+      "summary": "DELETE_COLUMN on public.customers.customer_id potentially impacts 5 downstream asset(s) (2 direct, 3 indirect) with HIGH risk (Score: 86/100).",
+      "score_breakdown": {
+        "severity": 100,
+        "severity_weight": 0.4,
+        "max_criticality": "MEDIUM",
+        "max_criticality_score": 60,
+        "criticality_weight": 0.35,
+        "distinct_downstream_count": 5,
+        "impact_breadth_score": 100,
+        "breadth_weight": 0.25,
+        "final_score": 86
+      },
+      "recommendations": [
+        "Column customer_id is part of the primary key on public.customers; dropping it requires updating or removing dependent foreign keys first.",
+        "Review and update dependent foreign-key constraints before deleting this column.",
+        "Update or recreate dependent view(s) (public.order_fulfillment_summary) before applying changes.",
+        "Schedule a maintenance window, verify staging tests, and take a database backup before executing this migration."
+      ],
+      "impacted_assets": [
+        {
+          "asset_id": 8,
+          "asset_schema_name": "public",
+          "asset_name": "order_fulfillment_summary",
+          "asset_type_snapshot": "VIEW",
+          "criticality_snapshot": "MEDIUM",
+          "impact_type": "DIRECT",
+          "hop_distance": 1,
+          "dependency_path": ["public.customers", "public.order_fulfillment_summary"],
+          "via_dependency_type": "VIEW_REFERENCE",
+          "via_constraint_name": null,
+          "impact_reason": "Potential direct view impact: public.order_fulfillment_summary has a VIEW_REFERENCE dependency on public.customers and may require view SQL review."
+        }
+      ],
+      "assessed_at": "2026-11-29T03:05:00.000Z"
+    }
+  }
+  ```
+- **400:** `VALIDATION_ERROR` (missing fields, unsupported `change_type`, invalid IDs, duplicate/unchanged column name or type)
+- **404:** `ASSET_NOT_FOUND`, `COLUMN_NOT_FOUND`
+- **422:** `UNSUPPORTED_OPERATION_ON_VIEW` (when target asset is a `VIEW`)
 
-### 7.1 Supported Change Types
+### 7.2 Supported Change Types
 
-| Change Type | Allowed Asset Type | Column Required? |
-|:--|:--|:--|
-| `ADD_COLUMN` | `TABLE` | No |
-| `DELETE_COLUMN` | `TABLE` | Yes |
-| `RENAME_COLUMN` | `TABLE` | Yes |
-| `MODIFY_TYPE` | `TABLE` | Yes |
-| `DROP_TABLE` | `TABLE` | No |
-| `RENAME_TABLE` | `TABLE` | No |
+| Change Type | Allowed Asset Type | Column Required? | Severity |
+|:--|:--|:--|:--|
+| `ADD_COLUMN` | `TABLE` | No (`target_column_id` must be `null`) | `10` |
+| `DELETE_COLUMN` | `TABLE` | Yes | `100` |
+| `RENAME_COLUMN` | `TABLE` | Yes | `60` |
+| `MODIFY_TYPE` | `TABLE` | Yes | `80` |
 
-### 7.2 Risk Scoring (Planned Formula)
+### 7.3 Risk Scoring Formula
 
-$$\text{Risk Score} = (0.4 \times \text{severity}) + (0.35 \times \text{criticality}) + (0.25 \times \text{breadth})$$
+$$\text{Risk Score} = \text{ROUND}(0.40 \times \text{severity} + 0.35 \times \max\text{criticality} + 0.25 \times \min(20 \times N_{\text{impacted}},\ 100))$$
+
+- Criticality values: `LOW = 25`, `MEDIUM = 60`, `HIGH = 100` (max across changed asset and all impacted assets).
 
 | Risk Level | Score Range |
 |:--|:--|
