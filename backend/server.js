@@ -4,6 +4,7 @@ require("dotenv").config({ path: path.resolve(__dirname, ".env") });
 const express = require("express");
 const cors = require("cors");
 const pool = require("./config/db");
+const connectionRoutes = require("./routes/connectionRoutes");
 const { notFoundHandler, errorHandler } = require("./middleware/errorHandler");
 
 const app = express();
@@ -42,6 +43,9 @@ app.get("/api/health/db", async (req, res) => {
         });
     }
 });
+
+// Feature routes
+app.use("/api/connection", connectionRoutes);
 
 // Centralized 404 and error handling middleware
 app.use(notFoundHandler);
