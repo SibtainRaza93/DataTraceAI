@@ -25,19 +25,20 @@ This document records the manual PostgreSQL 19.0 / pgAdmin 4 verification result
 | **T-10** | Metadata Discovery | Foreign key relationship discovery | Discovers all 7 foreign key relationships in `ecommerce_db` | Discovered 7 foreign key relationships | **PASS** |
 | **T-11** | Metadata Discovery | View dependency discovery (`pg_depend` + `pg_rewrite`) | Discovers 4 upstream tables referenced by `order_fulfillment_summary` | Returned 4 upstream tables | **PASS** |
 | **T-12** | Metadata Discovery | Full execution of [discovery_queries.sql](discovery_queries.sql) as `datatrace_reader` | Executes cleanly with metadata-only access | Completed in **116 ms** with no reported errors | **PASS** |
+| **T-13** | Metadata Discovery | Individual execution of the 8 discovery queries ([discovery_queries.sql](discovery_queries.sql)) on `ecommerce_db` as `datatrace_reader` | All 8 queries execute cleanly and return expected metadata | Database developer confirmed all 8 discovery queries executed successfully; Query 1 returned the expected `public` schema; full result-set correctness for Queries 2–8 has not been independently verified | **PARTIAL PASS** |
 
 ---
 
 ## 2. Pending Tests (Not Yet Performed)
 
-The following items have **not** been executed or verified yet and remain pending:
+The five Phase 2 SQL modules ([functions.sql](functions.sql), [joins.sql](joins.sql), [transactions.sql](transactions.sql), [triggers.sql](triggers.sql), and [views.sql](views.sql)) are implemented and standalone runtime-tested (**53/53 `[PASS]` notices** documented in the Phase 2 sections below). The following items remain pending (full verification has not yet been completed):
 
 | Item | Scope | Current Status | Notes / Dependencies |
 | :--- | :--- | :---: | :--- |
-| **Individual discovery query validation** | Standalone verification of each individual query output (e.g., schemas, column types/nullability/defaults, primary keys, single vs. composite unique constraints, composite FK column mapping order) beyond the full-script run | **PENDING** | Full script ran in 116 ms without error; per-query result-set assertions remain to be checked individually |
+| **Discovery query result-set validation (Queries 2–8)** | Independent verification of complete result sets for the remaining discovery queries in [discovery_queries.sql](discovery_queries.sql) beyond Query 1 (e.g., column types/nullability/defaults, primary keys, single vs. composite unique constraints, composite FK column mapping order) | **PENDING** | All 8 queries executed cleanly on `ecommerce_db` as `datatrace_reader` (database developer confirmed) and Query 1 returned `public`; full result-set correctness for the remaining queries has not been independently verified |
 | **Backend integration** | Connecting Node.js + Express (`pg` dual-pool setup) to `datatrace_db` and `ecommerce_db`, parameterizing discovery queries, and persisting discovery/simulation records | **PENDING** | Blocked on backend implementation, [backend/.env.example](../backend/.env.example), and [API_CONTRACT.md](../API_CONTRACT.md) |
+| **Production transaction templates (Examples 1–3)** | Live runtime verification of the three commented production transaction patterns in [transactions.sql](transactions.sql) (`Example 1`: atomic discovery sync, `Example 2`: atomic simulation persistence, `Example 3`: asset criticality update + audit log) | **PENDING** | Rolled-back transaction safety demos (`Examples 4–5`) passed (4/4 `[PASS]`); live execution of Templates 1–3 awaits backend integration |
 | **End-to-end testing** | Full user workflows across React frontend, Express API, and PostgreSQL (`source registration` → `schema discovery` → `lineage graph` → `impact simulation` → `reports`) | **PENDING** | Requires integrated backend and frontend |
-| **Advanced DBMS features** | Additional PostgreSQL objects/scripts ([functions.sql](functions.sql), [joins.sql](joins.sql), [transactions.sql](transactions.sql), [triggers.sql](triggers.sql), [views.sql](views.sql)) if used in the exhibition scope | **PENDING** | Currently placeholder scripts; not yet implemented or tested |
 
 ---
 
@@ -165,6 +166,49 @@ Runtime and regression verification for the Phase 2.4 PostgreSQL triggers in `da
 ### Known Behavior & Pending Scope
 
 - **Identity Sequence Behavior**: PostgreSQL `GENERATED ALWAYS AS IDENTITY` sequences may advance despite transaction rollback (standard PostgreSQL sequence behavior).
+- **Still Pending Verification**:
+  - **Commented production transaction templates** (Examples 1–3 in [transactions.sql](transactions.sql)) remain **PENDING** live verification.
+  - **Backend integration** (Node.js + Express `pg` integration) remains **PENDING**.
+  - **End-to-end testing** (full React + Express + PostgreSQL workflows) remains **PENDING**.
+
+---
+
+## Phase 2.5 — SQL Views Testing
+
+Runtime and security verification for the Phase 2.5 PostgreSQL reporting views in `datatrace_db`:
+
+- **Implementation File**: [views.sql](views.sql) (`v_source_overview`, `v_asset_catalog`, `v_data_lineage`, `v_simulation_history`, `v_impact_details`, `v_risk_dashboard`, `v_audit_history`)
+- **Automated Test Suite**: [test_views.sql](test_views.sql)
+- **Database Tested**: `datatrace_db` (PostgreSQL 19.0 via pgAdmin 4 Query Tool)
+
+### Verified Results
+
+| Check / Test Case | Observed Result | Status |
+| :--- | :--- | :---: |
+| **View installation ([views.sql](views.sql))** | Successfully installed all **7 PostgreSQL reporting views** in **491 ms** | **PASS** |
+| **Invoker security setting** | Verified `security_invoker=true` on all seven views | **PASS** |
+| **View permissions** | Verified `SELECT`-only privileges for `datatrace_app` (write/DDL privileges revoked) and zero `PUBLIC` privileges (`pg_catalog.aclexplode`) | **PASS** |
+| **Credential field exclusion** | Verified `credential_env_key`, `db_username`, and password/secret columns are excluded from all view projections | **PASS** |
+| **Write-rejection handling (`SQLSTATE 55000` / `42501`)** | Documented initial `SQLSTATE 55000` rejection (`cannot insert into view "v_audit_history"`) and updated `test_views.sql` to accept both `42501` and operation-specific `55000` without weakening catalog privilege assertions | **PASS** |
+| **Automated view suite ([test_views.sql](test_views.sql))** | All **11/11 `[PASS]` notices** returned in **211 ms** | **PASS** |
+| **Functional coverage across all 7 views** | Verified active metadata filtering, source isolation, historical snapshot preservation (`ACTIVE`/`INACTIVE`/`MISSING`), empty-source handling, and aggregation accuracy | **PASS** |
+| **Aggregation accuracy (`v_risk_dashboard`)** | Verified average risk score of **65.00** across unequal impact counts (`0`/`2`/`4`) without aggregation inflation | **PASS** |
+| **Post-rollback verification** | Confirmed **0 rows** across all eight internal tables after rollback | **PASS** |
+
+### Known Behavior & Pending Scope
+
+- **Identity Sequence Behavior**: PostgreSQL `GENERATED ALWAYS AS IDENTITY` sequences may advance despite transaction rollback (standard PostgreSQL sequence behavior).
+- **Consolidated Advanced SQL Testing Summary** (all five Phase 2 SQL modules passed standalone runtime testing):
+
+| Module | PASS notices | Runtime |
+|---|---:|---:|
+| Functions | 17/17 | 160 ms |
+| JOINs | 11/11 | 134 ms |
+| Transactions | 4/4 | 99 ms |
+| Triggers | 10/10 | 163 ms |
+| Views | 11/11 | 211 ms |
+| **Total** | **53/53** | **767 ms** |
+
 - **Still Pending Verification**:
   - **Commented production transaction templates** (Examples 1–3 in [transactions.sql](transactions.sql)) remain **PENDING** live verification.
   - **Backend integration** (Node.js + Express `pg` integration) remains **PENDING**.
