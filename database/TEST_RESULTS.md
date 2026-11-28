@@ -103,3 +103,33 @@ Runtime and static verification for the Phase 2.2 analytical JOIN queries in `da
 - **Still Pending**:
   - **Backend integration** (Node.js + Express `pg` integration) remains **PENDING**.
   - **End-to-end testing** (full React + Express + PostgreSQL workflows) remains **PENDING**.
+
+---
+
+## Phase 2.3 — SQL Transactions Testing
+
+Runtime verification for the Phase 2.3 PostgreSQL transactions script in `datatrace_db`:
+
+- **Script Tested**: [transactions.sql](transactions.sql) (commented production templates 1–3; executable rolled-back demonstrations 4–5)
+- **Database Tested**: `datatrace_db` (PostgreSQL 19.0 via pgAdmin 4 Query Tool)
+
+### Verified Results
+
+| Check / Test Case | Observed Result | Status |
+| :--- | :--- | :---: |
+| **Script execution** | [transactions.sql](transactions.sql) executed successfully in pgAdmin 4 against `datatrace_db` in **94 ms** | **PASS** |
+| **Automated assertions** | All 4 `[PASS]` notices returned successfully | **PASS** |
+| **Controlled constraint failure** | Controlled `CHECK` constraint violation on `chk_data_assets_criticality` caught via `CONSTRAINT_NAME` diagnostics | **PASS** |
+| **Subtransaction rollback & cleanup** | Automatic PL/pgSQL subtransaction rollback verified; temporary source and asset records confirmed absent after the controlled failure | **PASS** |
+| **Database guard & role permissions** | Independent `current_database() = 'datatrace_db'` safety guard and `SET LOCAL ROLE datatrace_app` execution verified | **PASS** |
+| **Pre-savepoint rollback counts** | Asserted **1 source, 2 assets, 1 dependency** before `ROLLBACK TO SAVEPOINT sp_after_assets` | **PASS** |
+| **Post-savepoint rollback counts** | Asserted **1 source, 2 assets, 0 dependencies** after `ROLLBACK TO SAVEPOINT sp_after_assets` | **PASS** |
+| **Outer rollback & zero persistence** | Final outer `ROLLBACK` completed cleanly; post-execution verification confirmed **0 records** across all eight internal tables | **PASS** |
+
+### Known Behavior & Pending Scope
+
+- **Identity Sequence Behavior**: PostgreSQL `GENERATED ALWAYS AS IDENTITY` sequences may advance despite transaction rollback (standard PostgreSQL sequence behavior).
+- **Still Pending Verification**:
+  - **Commented production transaction templates** (Examples 1–3 in [transactions.sql](transactions.sql): atomic metadata discovery persistence, atomic simulation persistence, and asset criticality update) remain **PENDING** live verification.
+  - **Backend transaction integration** (Node.js + Express `pg` single checked-out client transactions) remains **PENDING**.
+  - **End-to-end testing** (full React + Express + PostgreSQL workflows) remains **PENDING**.
