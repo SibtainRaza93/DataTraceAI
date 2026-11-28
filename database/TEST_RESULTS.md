@@ -68,3 +68,38 @@ Runtime verification for the Phase 2 SQL functions in `datatrace_db`:
 - **Still Pending**:
   - **Backend integration** (Node.js + Express `pg` integration) remains **PENDING**.
   - **End-to-end testing** (full React + Express + PostgreSQL workflows) remains **PENDING**.
+
+---
+
+## Phase 2.2 — SQL JOIN Queries Testing
+
+Runtime and static verification for the Phase 2.2 analytical JOIN queries in `datatrace_db`:
+
+- **Implementation File**: [joins.sql](joins.sql) (Queries 1–8: `INNER JOIN`, `LEFT JOIN`, `RIGHT JOIN`, `FULL OUTER JOIN`, `SELF JOIN`, Multi-table `JOIN`, `JOIN + GROUP BY`, and `JOIN + Aggregation`)
+- **Automated Test Suite**: [test_joins.sql](test_joins.sql)
+- **Database Tested**: `datatrace_db` (PostgreSQL 19.0 via pgAdmin 4 Query Tool)
+
+### Verified Results
+
+| Check / Test Case | Observed Result | Status |
+| :--- | :--- | :---: |
+| **Query implementation** | All eight JOIN queries implemented in [joins.sql](joins.sql) | **PASS** |
+| **Empty database execution** | Executed against empty `datatrace_db` in **156 ms** with zero rows and no errors | **PASS** |
+| **Automated test suite creation** | Transactional test suite created in [test_joins.sql](test_joins.sql) | **PASS** |
+| **Verbatim query parity check** | All eight embedded queries in `test_joins.sql` match `joins.sql` verbatim (verified via Node.js parity check) | **PASS** |
+| **Automated test runtime ([test_joins.sql](test_joins.sql))** | All 11 `[PASS]` notices returned successfully; execution completed in **200 ms** | **PASS** |
+| **Execution database guard** | `current_database() = 'datatrace_db'` guard check passed | **PASS** |
+| **Role-scoped execution** | Executed all query assertions under `datatrace_app` via `SET LOCAL ROLE` | **PASS** |
+| **All eight JOIN query tests** | `INNER`, `LEFT`, `RIGHT`, `FULL OUTER`, `SELF`, Multi-table, `JOIN + GROUP BY`, and `JOIN + Aggregation` assertions passed | **PASS** |
+| **Inactive filtering & source isolation** | Inactive records excluded and cross-source isolation verified | **PASS** |
+| **Historical snapshot preservation** | Preserved snapshot fields when live assets/sources were deactivated or deleted (`ACTIVE` / `INACTIVE` / `MISSING`) | **PASS** |
+| **Zero-impact assessment handling** | Low-impact simulation with zero `impacted_assets` rows handled cleanly (`NULL` live impacted status) | **PASS** |
+| **Risk aggregation & impact reconciliation** | Returned un-inflated average risk score of **87.50** (no join multiplication) and verified stored vs. derived impact totals | **PASS** |
+| **Transactional rollback & cleanup** | `ROLLBACK` completed successfully; post-rollback verification confirmed **0 records** across all eight internal tables | **PASS** |
+
+### Known Behavior & Pending Scope
+
+- **Identity Sequence Behavior**: PostgreSQL `GENERATED ALWAYS AS IDENTITY` sequences may advance despite transaction rollback (standard PostgreSQL sequence behavior).
+- **Still Pending**:
+  - **Backend integration** (Node.js + Express `pg` integration) remains **PENDING**.
+  - **End-to-end testing** (full React + Express + PostgreSQL workflows) remains **PENDING**.
