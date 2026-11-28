@@ -70,11 +70,10 @@ function errorHandler(err, req, res, next) {
         );
     }
 
-    // Unexpected internal error: log safely on the server, never expose stack/DB details
-    console.error(`[500] ${req.method} ${req.originalUrl}:`, err.message || "Unknown error");
-    if (err.stack) {
-        console.error(err.stack);
-    }
+    // Unexpected internal error: log safely — never expose raw DB errors, passwords, or stack traces
+    console.error(
+        `[500] ${req.method} ${req.originalUrl}: Internal server error (${err.name || "Error"})`
+    );
 
     return res.status(500).json(
         buildErrorResponse("INTERNAL_SERVER_ERROR", "Internal server error")

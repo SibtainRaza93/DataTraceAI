@@ -5,6 +5,8 @@ const express = require("express");
 const cors = require("cors");
 const { appPool, targetPool, closePools } = require("./config/db");
 const connectionRoutes = require("./routes/connectionRoutes");
+const assetRoutes = require("./routes/assetRoutes");
+const lineageRoutes = require("./routes/lineageRoutes");
 const { notFoundHandler, errorHandler } = require("./middleware/errorHandler");
 
 const app = express();
@@ -79,6 +81,8 @@ app.get("/api/health/db", async (req, res) => {
 
 // Feature routes
 app.use("/api/connection", connectionRoutes);
+app.use("/api/assets", assetRoutes);
+app.use("/api/lineage", lineageRoutes);
 
 // Centralized 404 and error handling middleware
 app.use(notFoundHandler);
