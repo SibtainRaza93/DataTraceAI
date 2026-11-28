@@ -3,20 +3,29 @@ require("dotenv").config({ path: path.resolve(__dirname, "../.env") });
 
 const { Pool } = require("pg");
 
-const pool = new Pool({
-    host: process.env.DB_HOST,
-    port: Number(process.env.DB_PORT),
-    database: process.env.DB_NAME,
-    user: process.env.DB_USER,
-    password: process.env.DB_PASSWORD
+function createPoolConfig(prefix) {
+    return {
+        host: process.env[`${prefix}_HOST`],
+        port: Number(process.env[`${prefix}_PORT`] || 5432),
+        database: process.env[`${prefix}_NAME`],
+        user: process.env[`${prefix}_USER`],
+        password: process.env[`${prefix}_PASSWORD`]
+    };
+}
+
+const appPool = new Pool(createPoolConfig("APP_DB"));
+const targetPool = new Pool(createPoolConfig("TARGET_DB"));
+
+appPool.on("error", (err) => {
+    console.error("Unexpected PostgreSQL appPool error:", err.message);
 });
 
-pool.on("error", (err) => {
-    console.error("Unexpected PostgreSQL pool error:", err.message);
+targetPool.on("error", (err) => {
+    console.error("Unexpected PostgreSQL targetPool error:", err.message);
 });
 
 /**
- * Executes a callback inside a PostgreSQL transaction using a dedicated client.
+ * Executes a callback inside a read/write PostgreSQL transaction on appPool.
  * Commits on success, rolls back on error, and always releases the client.
  *
  * @template T
@@ -28,7 +37,7 @@ async function withTransaction(callback) {
         throw new TypeError("Transaction callback must be a function");
     }
 
-    const client = await pool.connect();
+    const client = await appPool.connect();
 
     try {
         await client.query("BEGIN");
@@ -39,7 +48,7 @@ async function withTransaction(callback) {
         try {
             await client.query("ROLLBACK");
         } catch (rollbackError) {
-            console.error("PostgreSQL rollback error:", rollbackError.message);
+            console.error("PostgreSQL appPool rollback error:", rollbackError.message);
         }
         throw error;
     } finally {
@@ -47,8 +56,48 @@ async function withTransaction(callback) {
     }
 }
 
-// Attach helpers directly onto the exported Pool instance so existing
-// `pool.query(...)` imports continue working without changes.
-pool.withTransaction = withTransaction;
+/**
+ * Executes a callback inside a READ ONLY PostgreSQL transaction on targetPool
+ * as a defensive session safeguard in addition to database role permissions.
+ *
+ * @template T
+ * @param {(client: import("pg").PoolClient) => Promise<T>} callback
+ * @returns {Promise<T>}
+ */
+async function withTargetReadOnly(callback) {
+    if (typeof callback !== "function") {
+        throw new TypeError("Read-only target callback must be a function");
+    }
 
-module.exports = pool;
+    const client = await targetPool.connect();
+
+    try {
+        await client.query("BEGIN READ ONLY");
+        const result = await callback(client);
+        await client.query("COMMIT");
+        return result;
+    } catch (error) {
+        try {
+            await client.query("ROLLBACK");
+        } catch (rollbackError) {
+            console.error("PostgreSQL targetPool rollback error:", rollbackError.message);
+        }
+        throw error;
+    } finally {
+        client.release();
+    }
+}
+
+async function closePools() {
+    await Promise.all([appPool.end(), targetPool.end()]);
+}
+
+appPool.withTransaction = withTransaction;
+
+module.exports = {
+    appPool,
+    targetPool,
+    withTransaction,
+    withTargetReadOnly,
+    closePools
+};

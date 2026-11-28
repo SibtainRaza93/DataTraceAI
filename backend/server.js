@@ -3,7 +3,7 @@ require("dotenv").config({ path: path.resolve(__dirname, ".env") });
 
 const express = require("express");
 const cors = require("cors");
-const pool = require("./config/db");
+const { appPool, targetPool, closePools } = require("./config/db");
 const connectionRoutes = require("./routes/connectionRoutes");
 const { notFoundHandler, errorHandler } = require("./middleware/errorHandler");
 
@@ -20,28 +20,61 @@ app.get("/", (req, res) => {
     });
 });
 
-// Database connection check
-app.get("/api/health/db", async (req, res) => {
+async function checkPoolHealth(poolInstance, label) {
     try {
-        const result = await pool.query(`
+        const result = await poolInstance.query(`
             SELECT
                 current_database() AS database,
                 current_user AS username,
                 NOW() AS server_time
         `);
-
-        res.json({
-            status: "connected",
-            ...result.rows[0]
-        });
+        return {
+            ok: true,
+            payload: {
+                status: "connected",
+                ...result.rows[0]
+            }
+        };
     } catch (error) {
-        console.error("Database error:", error.message);
+        console.error(`Database health error (${label}):`, error.message);
+        return {
+            ok: false,
+            payload: {
+                status: "failed",
+                message: `${label} database connection failed`
+            }
+        };
+    }
+}
 
-        res.status(500).json({
-            status: "failed",
-            message: "Database connection failed"
+// Dual database connection check
+app.get("/api/health/db", async (req, res) => {
+    const [appHealth, targetHealth] = await Promise.all([
+        checkPoolHealth(appPool, "app"),
+        checkPoolHealth(targetPool, "target")
+    ]);
+
+    const allConnected = appHealth.ok && targetHealth.ok;
+
+    if (allConnected) {
+        return res.status(200).json({
+            status: "connected",
+            ...appHealth.payload,
+            databases: {
+                app: appHealth.payload,
+                target: targetHealth.payload
+            }
         });
     }
+
+    return res.status(500).json({
+        status: "failed",
+        message: "Database connection failed",
+        databases: {
+            app: appHealth.payload,
+            target: targetHealth.payload
+        }
+    });
 });
 
 // Feature routes
@@ -84,8 +117,8 @@ async function shutdown(signal) {
                 }
             });
         }
-        await pool.end();
-        console.log("HTTP server and PostgreSQL pool closed.");
+        await closePools();
+        console.log("HTTP server and PostgreSQL pools closed.");
         process.exit(0);
     } catch (error) {
         console.error("Error during shutdown:", error.message);

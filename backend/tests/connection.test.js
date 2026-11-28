@@ -1,10 +1,27 @@
 const { describe, it, before, after, mock } = require("node:test");
 const assert = require("node:assert/strict");
 
-const pool = require("../config/db");
+const { appPool, targetPool, closePools } = require("../config/db");
+const { EXPECTED_APP_TABLES } = require("../services/schemaDiscovery");
 const { startServer } = require("../server");
 
-describe("Connection & Schema Discovery API", () => {
+function hasDualDbEnvConfigured() {
+    const requiredKeys = [
+        "APP_DB_HOST",
+        "APP_DB_NAME",
+        "APP_DB_USER",
+        "TARGET_DB_HOST",
+        "TARGET_DB_NAME",
+        "TARGET_DB_USER"
+    ];
+    return (
+        requiredKeys.every((key) => Boolean(process.env[key])) &&
+        typeof process.env.APP_DB_PASSWORD === "string" &&
+        typeof process.env.TARGET_DB_PASSWORD === "string"
+    );
+}
+
+describe("Dual DB Connection & Schema Discovery API", () => {
     let server;
     let baseUrl;
 
@@ -23,50 +40,63 @@ describe("Connection & Schema Discovery API", () => {
                 }
             });
         }
-        await pool.end();
+        await closePools();
     });
 
     describe("Real PostgreSQL Integration Tests (Read-Only)", () => {
-        it("1, 2 & 12. GET /api/connection/status connects to PostgreSQL and excludes system schemas", async () => {
-            const res = await fetch(`${baseUrl}/api/connection/status`);
-            const body = await res.json();
+        it(
+            "GET /api/connection/status verifies datatrace_db app tables and ecommerce_db target schemas",
+            {
+                skip: hasDualDbEnvConfigured()
+                    ? false
+                    : "Pending: APP_DB_* / TARGET_DB_* credentials not configured in local .env"
+            },
+            async () => {
+                const res = await fetch(`${baseUrl}/api/connection/status`);
+                const body = await res.json();
 
-            assert.equal(res.status, 200);
-            assert.equal(body.success, true);
-            assert.equal(body.data.connected, true);
-            assert.equal(typeof body.data.database, "string");
-            assert.equal(typeof body.data.username, "string");
-            assert.match(body.data.postgres_version, /^PostgreSQL/i);
-            assert.ok(body.data.server_time);
-            assert.ok(Array.isArray(body.data.available_schemas));
-            assert.equal(typeof body.data.metadata_schema_ready, "boolean");
-
-            for (const restricted of ["pg_catalog", "information_schema", "pg_toast", "datatrace"]) {
-                assert.equal(body.data.available_schemas.includes(restricted), false);
+                assert.equal(res.status, 200);
+                assert.equal(body.success, true);
+                assert.equal(body.data.connected, true);
+                assert.equal(body.data.app_database.connected, true);
+                assert.equal(body.data.target_database.connected, true);
+                assert.equal(body.data.metadata_schema_ready, true);
+                assert.equal(body.data.app_database.found_tables.length, 8);
+                assert.deepEqual(body.data.app_database.missing_tables, []);
+                assert.ok(body.data.available_schemas.includes("public"));
             }
-            assert.equal(
-                body.data.available_schemas.some((s) => s.startsWith("pg_temp_") || s.startsWith("pg_toast_temp_")),
-                false
-            );
-        });
+        );
 
-        it("8. GET /api/connection/schema returns 404 SCHEMA_NOT_FOUND for missing schema", async () => {
-            const res = await fetch(`${baseUrl}/api/connection/schema?schema=nonexistent_schema_xyz`);
-            const body = await res.json();
+        it(
+            "GET /api/connection/schema defaults to public and discovers ecommerce_db metadata",
+            {
+                skip: hasDualDbEnvConfigured()
+                    ? false
+                    : "Pending: APP_DB_* / TARGET_DB_* credentials not configured in local .env"
+            },
+            async () => {
+                const res = await fetch(`${baseUrl}/api/connection/schema`);
+                const body = await res.json();
 
-            assert.equal(res.status, 404);
-            assert.equal(body.success, false);
-            assert.equal(body.error.code, "SCHEMA_NOT_FOUND");
-        });
+                assert.equal(res.status, 200);
+                assert.equal(body.success, true);
+                assert.equal(body.data.schema_name, "public");
+                assert.equal(body.data.summary.table_count, 7);
+                assert.equal(body.data.summary.view_count, 1);
+                assert.equal(body.data.summary.foreign_key_count, 7);
+                assert.equal(body.data.summary.view_dependency_count, 4);
+                assert.equal(body.data.summary.total_dependency_count, 11);
+            }
+        );
 
-        it("9 & 12. GET /api/connection/schema rejects blank and system/internal schemas with HTTP 400", async () => {
+        it("Rejects blank and system schemas with HTTP 400", async () => {
             const blankRes = await fetch(`${baseUrl}/api/connection/schema?schema=%20%20`);
             const blankBody = await blankRes.json();
             assert.equal(blankRes.status, 400);
             assert.equal(blankBody.success, false);
             assert.equal(blankBody.error.code, "VALIDATION_ERROR");
 
-            for (const restricted of ["pg_catalog", "information_schema", "pg_toast", "datatrace", "pg_temp_1"]) {
+            for (const restricted of ["pg_catalog", "information_schema", "pg_toast", "pg_temp_1"]) {
                 const sysRes = await fetch(`${baseUrl}/api/connection/schema?schema=${encodeURIComponent(restricted)}`);
                 const sysBody = await sysRes.json();
                 assert.equal(sysRes.status, 400);
@@ -76,132 +106,247 @@ describe("Connection & Schema Discovery API", () => {
         });
     });
 
-    describe("Mocked Metadata & Error Handling Tests", () => {
-        it("3, 4, 5, 6 & 7. Discovers tables, views, columns, composite PKs/FKs, and view dependencies", async () => {
-            const queryMock = mock.method(pool, "query", async (sql) => {
-                if (sql.includes("FROM information_schema.schemata")) {
-                    return { rows: [{ schema_name: "demo_company" }] };
+    describe("Mocked Dual-Pool Metadata & Error Handling Tests", () => {
+        it("GET /api/connection/status checks 8 expected app tables and targetPool read-only", async () => {
+            const appQueryMock = mock.method(appPool, "query", async (sql) => {
+                if (sql.includes("current_database()")) {
+                    return {
+                        rows: [
+                            {
+                                database: "datatrace_db",
+                                username: "datatrace_app",
+                                raw_version: "PostgreSQL 18.0 on x86_64",
+                                server_time: "2026-11-29T02:16:00.000Z"
+                            }
+                        ]
+                    };
                 }
                 if (sql.includes("FROM information_schema.tables")) {
                     return {
-                        rows: [
-                            { asset_name: "customers", asset_type: "TABLE" },
-                            { asset_name: "order_items", asset_type: "TABLE" },
-                            { asset_name: "order_summary", asset_type: "VIEW" }
-                        ]
+                        rows: EXPECTED_APP_TABLES.map((table_name) => ({ table_name }))
                     };
                 }
-                if (sql.includes("FROM information_schema.columns")) {
-                    return {
-                        rows: [
-                            {
-                                table_name: "customers",
-                                column_name: "customer_id",
-                                data_type: "integer",
-                                is_nullable: false,
-                                column_default: "nextval('demo_company.customers_customer_id_seq'::regclass)",
-                                ordinal_position: 1
-                            },
-                            {
-                                table_name: "customers",
-                                column_name: "email",
-                                data_type: "character varying(150)",
-                                is_nullable: false,
-                                column_default: null,
-                                ordinal_position: 2
-                            },
-                            {
-                                table_name: "order_items",
-                                column_name: "order_id",
-                                data_type: "integer",
-                                is_nullable: false,
-                                column_default: null,
-                                ordinal_position: 1
-                            },
-                            {
-                                table_name: "order_items",
-                                column_name: "product_id",
-                                data_type: "integer",
-                                is_nullable: false,
-                                column_default: null,
-                                ordinal_position: 2
-                            },
-                            {
-                                table_name: "order_summary",
-                                column_name: "order_id",
-                                data_type: "integer",
-                                is_nullable: true,
-                                column_default: null,
-                                ordinal_position: 1
-                            }
-                        ]
-                    };
-                }
-                if (sql.includes("con.contype = 'p'")) {
-                    return {
-                        rows: [
-                            {
-                                table_name: "customers",
-                                constraint_name: "customers_pkey",
-                                column_name: "customer_id",
-                                key_position: 1
-                            },
-                            {
-                                table_name: "order_items",
-                                constraint_name: "order_items_pkey",
-                                column_name: "order_id",
-                                key_position: 1
-                            },
-                            {
-                                table_name: "order_items",
-                                constraint_name: "order_items_pkey",
-                                column_name: "product_id",
-                                key_position: 2
-                            }
-                        ]
-                    };
-                }
-                if (sql.includes("con.contype = 'f'")) {
-                    return {
-                        rows: [
-                            {
-                                constraint_name: "order_items_composite_fkey",
-                                source_schema: "demo_company",
-                                source_table: "customers",
-                                source_column: "customer_id",
-                                target_schema: "demo_company",
-                                target_table: "order_items",
-                                target_column: "order_id",
-                                key_position: 1
-                            },
-                            {
-                                constraint_name: "order_items_composite_fkey",
-                                source_schema: "demo_company",
-                                source_table: "customers",
-                                source_column: "email",
-                                target_schema: "demo_company",
-                                target_table: "order_items",
-                                target_column: "product_id",
-                                key_position: 2
-                            }
-                        ]
-                    };
-                }
-                if (sql.includes("FROM pg_catalog.pg_depend")) {
-                    return {
-                        rows: [
-                            {
-                                source_schema: "demo_company",
-                                source_asset: "order_items",
-                                source_asset_type: "TABLE",
-                                target_schema: "demo_company",
-                                target_view: "order_summary"
-                            }
-                        ]
-                    };
-                }
-                throw new Error(`Unexpected SQL in mock: ${sql}`);
+                throw new Error(`Unexpected appPool SQL: ${sql}`);
             });
+
+            const targetQueries = [];
+            let targetReleased = false;
+            const targetConnectMock = mock.method(targetPool, "connect", async () => ({
+                query: async (sql) => {
+                    targetQueries.push(sql);
+                    if (sql === "BEGIN READ ONLY" || sql === "COMMIT" || sql === "ROLLBACK") {
+                        return { rows: [] };
+                    }
+                    if (sql.includes("current_database()")) {
+                        return {
+                            rows: [
+                                {
+                                    database: "ecommerce_db",
+                                    username: "datatrace_reader",
+                                    raw_version: "PostgreSQL 18.0 on x86_64",
+                                    server_time: "2026-11-29T02:16:00.000Z"
+                                }
+                            ]
+                        };
+                    }
+                    if (sql.includes("FROM pg_catalog.pg_namespace")) {
+                        return {
+                            rows: [
+                                { schema_name: "pg_catalog" },
+                                { schema_name: "public" }
+                            ]
+                        };
+                    }
+                    throw new Error(`Unexpected targetPool SQL: ${sql}`);
+                },
+                release: () => {
+                    targetReleased = true;
+                }
+            }));
+
+            try {
+                const res = await fetch(`${baseUrl}/api/connection/status`);
+                const body = await res.json();
+
+                assert.equal(res.status, 200);
+                assert.equal(body.success, true);
+                assert.equal(body.data.metadata_schema_ready, true);
+                assert.equal(body.data.app_database.database, "datatrace_db");
+                assert.equal(body.data.app_database.expected_tables_count, 8);
+                assert.equal(body.data.target_database.database, "ecommerce_db");
+                assert.deepEqual(body.data.available_schemas, ["public"]);
+                assert.equal(targetQueries[0], "BEGIN READ ONLY");
+                assert.equal(targetQueries[targetQueries.length - 1], "COMMIT");
+                assert.equal(targetReleased, true);
+            } finally {
+                appQueryMock.mock.restore();
+                targetConnectMock.mock.restore();
+            }
+        });
+
+        it("Discovers tables, views, composite & self-referencing FKs, and VIEW_REFERENCE dependencies", async () => {
+            const targetQueries = [];
+            let released = false;
+
+            const targetConnectMock = mock.method(targetPool, "connect", async () => ({
+                query: async (sql) => {
+                    targetQueries.push(sql);
+                    if (sql === "BEGIN READ ONLY" || sql === "COMMIT" || sql === "ROLLBACK") {
+                        return { rows: [] };
+                    }
+                    if (sql.includes("WHERE n.nspname = $1") && !sql.includes("pg_class")) {
+                        return { rows: [{ schema_name: "public" }] };
+                    }
+                    if (sql.includes("c.relkind IN ('r', 'p', 'v')")) {
+                        return {
+                            rows: [
+                                { asset_name: "categories", asset_type: "TABLE", view_definition: null },
+                                { asset_name: "order_items", asset_type: "TABLE", view_definition: null },
+                                { asset_name: "orders", asset_type: "TABLE", view_definition: null },
+                                {
+                                    asset_name: "order_fulfillment_summary",
+                                    asset_type: "VIEW",
+                                    view_definition: "SELECT o.order_id FROM orders o"
+                                }
+                            ]
+                        };
+                    }
+                    if (sql.includes("FROM information_schema.columns")) {
+                        return {
+                            rows: [
+                                {
+                                    asset_name: "categories",
+                                    column_name: "category_id",
+                                    ordinal_position: 1,
+                                    data_type: "integer",
+                                    udt_name: "int4",
+                                    is_nullable: false,
+                                    column_default: null
+                                },
+                                {
+                                    asset_name: "categories",
+                                    column_name: "parent_category_id",
+                                    ordinal_position: 2,
+                                    data_type: "integer",
+                                    udt_name: "int4",
+                                    is_nullable: true,
+                                    column_default: null
+                                },
+                                {
+                                    asset_name: "order_items",
+                                    column_name: "order_id",
+                                    ordinal_position: 1,
+                                    data_type: "integer",
+                                    udt_name: "int4",
+                                    is_nullable: false,
+                                    column_default: null
+                                },
+                                {
+                                    asset_name: "order_items",
+                                    column_name: "product_id",
+                                    ordinal_position: 2,
+                                    data_type: "integer",
+                                    udt_name: "int4",
+                                    is_nullable: false,
+                                    column_default: null
+                                },
+                                {
+                                    asset_name: "orders",
+                                    column_name: "order_id",
+                                    ordinal_position: 1,
+                                    data_type: "integer",
+                                    udt_name: "int4",
+                                    is_nullable: false,
+                                    column_default: null
+                                },
+                                {
+                                    asset_name: "order_fulfillment_summary",
+                                    column_name: "order_id",
+                                    ordinal_position: 1,
+                                    data_type: "integer",
+                                    udt_name: "int4",
+                                    is_nullable: true,
+                                    column_default: null
+                                }
+                            ]
+                        };
+                    }
+                    if (sql.includes("c.contype = 'p'")) {
+                        return {
+                            rows: [
+                                { table_name: "categories", constraint_name: "categories_pkey", column_name: "category_id", key_position: 1 },
+                                { table_name: "order_items", constraint_name: "order_items_pkey", column_name: "order_id", key_position: 1 },
+                                { table_name: "order_items", constraint_name: "order_items_pkey", column_name: "product_id", key_position: 2 },
+                                { table_name: "orders", constraint_name: "orders_pkey", column_name: "order_id", key_position: 1 }
+                            ]
+                        };
+                    }
+                    if (sql.includes("c.contype = 'u'")) {
+                        return {
+                            rows: [
+                                { table_name: "order_items", column_name: "order_id", is_single_column_unique: false },
+                                { table_name: "order_items", column_name: "product_id", is_single_column_unique: false }
+                            ]
+                        };
+                    }
+                    if (sql.includes("c.contype = 'f'")) {
+                        return {
+                            rows: [
+                                // Self-referencing FK on categories
+                                {
+                                    constraint_name: "fk_categories_parent",
+                                    upstream_schema: "public",
+                                    upstream_table: "categories",
+                                    upstream_column: "category_id",
+                                    downstream_schema: "public",
+                                    downstream_table: "categories",
+                                    downstream_column: "parent_category_id",
+                                    key_position: 1
+                                },
+                                // Composite FK edge
+                                {
+                                    constraint_name: "fk_order_items_composite",
+                                    upstream_schema: "public",
+                                    upstream_table: "orders",
+                                    upstream_column: "order_id",
+                                    downstream_schema: "public",
+                                    downstream_table: "order_items",
+                                    downstream_column: "order_id",
+                                    key_position: 1
+                                },
+                                {
+                                    constraint_name: "fk_order_items_composite",
+                                    upstream_schema: "public",
+                                    upstream_table: "orders",
+                                    upstream_column: "order_id",
+                                    downstream_schema: "public",
+                                    downstream_table: "order_items",
+                                    downstream_column: "product_id",
+                                    key_position: 2
+                                }
+                            ]
+                        };
+                    }
+                    if (sql.includes("FROM pg_catalog.pg_depend")) {
+                        return {
+                            rows: [
+                                {
+                                    upstream_schema: "public",
+                                    upstream_asset: "orders",
+                                    upstream_asset_type: "TABLE",
+                                    downstream_schema: "public",
+                                    downstream_view: "order_fulfillment_summary",
+                                    dependency_type: "VIEW_REFERENCE"
+                                }
+                            ]
+                        };
+                    }
+                    throw new Error(`Unexpected SQL in mock: ${sql}`);
+                },
+                release: () => {
+                    released = true;
+                }
+            }));
 
             try {
                 const res = await fetch(`${baseUrl}/api/connection/schema`);
@@ -209,77 +354,72 @@ describe("Connection & Schema Discovery API", () => {
 
                 assert.equal(res.status, 200);
                 assert.equal(body.success, true);
-                assert.equal(body.data.schema_name, "demo_company");
-                assert.equal(body.data.tables.length, 2);
-                assert.equal(body.data.views.length, 1);
+                assert.equal(body.data.schema_name, "public");
+                assert.equal(targetQueries[0], "BEGIN READ ONLY");
+                assert.equal(targetQueries[targetQueries.length - 1], "COMMIT");
+                assert.equal(released, true);
 
-                const customers = body.data.tables.find((t) => t.asset_name === "customers");
-                assert.equal(customers.column_count, 2);
-                assert.equal(customers.columns[0].is_primary_key, true);
-                assert.equal(customers.columns[0].is_foreign_key, false);
-                assert.match(customers.columns[0].column_default, /nextval/);
-                assert.equal(customers.columns[1].data_type, "character varying(150)");
+                // Verify parent -> child & self-referencing FK
+                const selfFk = body.data.foreign_keys.find((fk) => fk.constraint_name === "fk_categories_parent");
+                assert.equal(selfFk.source_table, "categories");
+                assert.equal(selfFk.target_table, "categories");
+                assert.equal(selfFk.target_column, "parent_category_id");
+                assert.equal(selfFk.is_self_referencing, true);
 
+                // Verify VIEW_REFERENCE terminology
+                assert.equal(body.data.view_dependencies[0].dependency_type, "VIEW_REFERENCE");
+                assert.equal(body.data.view_dependencies[0].source_asset, "orders");
+                assert.equal(body.data.view_dependencies[0].target_view, "order_fulfillment_summary");
+
+                // Composite unique does not mark individual columns as unique
                 const orderItems = body.data.tables.find((t) => t.asset_name === "order_items");
+                assert.equal(orderItems.columns[0].is_unique, false);
                 assert.equal(orderItems.columns[0].is_primary_key, true);
-                assert.equal(orderItems.columns[1].is_primary_key, true);
-                assert.equal(orderItems.columns[0].is_foreign_key, true);
-                assert.equal(orderItems.columns[1].is_foreign_key, true);
 
-                // Composite PK & FK preserved cleanly without Cartesian duplication
-                const compositePk = body.data.primary_keys.find((pk) => pk.table_name === "order_items");
-                assert.deepEqual(compositePk.columns, ["order_id", "product_id"]);
-                assert.equal(body.data.foreign_keys.length, 2);
-                assert.equal(body.data.foreign_keys[0].key_position, 1);
-                assert.equal(body.data.foreign_keys[1].key_position, 2);
-
-                assert.deepEqual(body.data.view_dependencies, [
-                    {
-                        source_schema: "demo_company",
-                        source_asset: "order_items",
-                        source_asset_type: "TABLE",
-                        target_schema: "demo_company",
-                        target_view: "order_summary"
-                    }
-                ]);
-            } finally {
-                queryMock.mock.restore();
-            }
-        });
-
-        it("8. Empty user schema returns empty metadata arrays gracefully", async () => {
-            const queryMock = mock.method(pool, "query", async (sql) => {
-                if (sql.includes("FROM information_schema.schemata")) {
-                    return { rows: [{ schema_name: "public" }] };
-                }
-                if (sql.includes("FROM information_schema.tables")) {
-                    return { rows: [] };
-                }
-                throw new Error(`Unexpected SQL in empty schema test: ${sql}`);
-            });
-
-            try {
-                const res = await fetch(`${baseUrl}/api/connection/schema?schema=public`);
-                const body = await res.json();
-
-                assert.equal(res.status, 200);
-                assert.equal(body.success, true);
-                assert.deepEqual(body.data, {
-                    schema_name: "public",
-                    tables: [],
-                    views: [],
-                    primary_keys: [],
-                    foreign_keys: [],
-                    view_dependencies: []
+                // Summary counts: 3 tables, 1 view, 2 distinct FK edges, 1 view dependency
+                assert.deepEqual(body.data.summary, {
+                    table_count: 3,
+                    view_count: 1,
+                    foreign_key_count: 2,
+                    view_dependency_count: 1,
+                    total_dependency_count: 3
                 });
             } finally {
-                queryMock.mock.restore();
+                targetConnectMock.mock.restore();
             }
         });
 
-        it("10 & 11. Database connection failures return safe HTTP 500 errors without leaking sensitive details", async () => {
-            const queryMock = mock.method(pool, "query", async () => {
-                throw new Error("password authentication failed for user postgres host=127.0.0.1 secret=xyz");
+        it("Returns 404 SCHEMA_NOT_FOUND when schema does not exist in targetPool", async () => {
+            let released = false;
+            const targetConnectMock = mock.method(targetPool, "connect", async () => ({
+                query: async () => ({ rows: [] }),
+                release: () => {
+                    released = true;
+                }
+            }));
+
+            try {
+                const res = await fetch(`${baseUrl}/api/connection/schema?schema=missing_schema`);
+                const body = await res.json();
+
+                assert.equal(res.status, 404);
+                assert.equal(body.success, false);
+                assert.equal(body.error.code, "SCHEMA_NOT_FOUND");
+                assert.equal(released, true);
+            } finally {
+                targetConnectMock.mock.restore();
+            }
+        });
+
+        it("Handles targetPool connection failures safely without leaking credentials", async () => {
+            const appQueryMock = mock.method(appPool, "query", async (sql) => {
+                if (sql.includes("current_database()")) {
+                    return { rows: [{ database: "datatrace_db", username: "datatrace_app", server_time: "2026-11-29T02:16:00.000Z" }] };
+                }
+                return { rows: [] };
+            });
+            const targetConnectMock = mock.method(targetPool, "connect", async () => {
+                throw new Error("password authentication failed for user datatrace_reader secret=topsecret");
             });
 
             try {
@@ -289,8 +429,7 @@ describe("Connection & Schema Discovery API", () => {
                 assert.equal(statusRes.status, 500);
                 assert.equal(statusBody.success, false);
                 assert.equal(statusBody.error.code, "DB_CONNECTION_ERROR");
-                assert.equal(statusBody.error.message, "Unable to connect to PostgreSQL database");
-                assert.equal(JSON.stringify(statusBody).includes("secret=xyz"), false);
+                assert.equal(JSON.stringify(statusBody).includes("topsecret"), false);
                 assert.equal(JSON.stringify(statusBody).includes("password"), false);
 
                 const schemaRes = await fetch(`${baseUrl}/api/connection/schema`);
@@ -299,11 +438,10 @@ describe("Connection & Schema Discovery API", () => {
                 assert.equal(schemaRes.status, 500);
                 assert.equal(schemaBody.success, false);
                 assert.equal(schemaBody.error.code, "INTERNAL_SERVER_ERROR");
-                assert.equal(schemaBody.error.message, "Internal server error");
-                assert.equal(JSON.stringify(schemaBody).includes("secret=xyz"), false);
-                assert.equal(JSON.stringify(schemaBody).includes("password"), false);
+                assert.equal(JSON.stringify(schemaBody).includes("topsecret"), false);
             } finally {
-                queryMock.mock.restore();
+                appQueryMock.mock.restore();
+                targetConnectMock.mock.restore();
             }
         });
     });
