@@ -38,3 +38,33 @@ The following items have **not** been executed or verified yet and remain pendin
 | **Backend integration** | Connecting Node.js + Express (`pg` dual-pool setup) to `datatrace_db` and `ecommerce_db`, parameterizing discovery queries, and persisting discovery/simulation records | **PENDING** | Blocked on backend implementation, [backend/.env.example](../backend/.env.example), and [API_CONTRACT.md](../API_CONTRACT.md) |
 | **End-to-end testing** | Full user workflows across React frontend, Express API, and PostgreSQL (`source registration` → `schema discovery` → `lineage graph` → `impact simulation` → `reports`) | **PENDING** | Requires integrated backend and frontend |
 | **Advanced DBMS features** | Additional PostgreSQL objects/scripts ([functions.sql](functions.sql), [joins.sql](joins.sql), [transactions.sql](transactions.sql), [triggers.sql](triggers.sql), [views.sql](views.sql)) if used in the exhibition scope | **PENDING** | Currently placeholder scripts; not yet implemented or tested |
+
+---
+
+## Phase 2 — SQL Functions Testing
+
+Runtime verification for the Phase 2 SQL functions in `datatrace_db`:
+
+- **Implementation File**: [functions.sql](functions.sql) (`get_source_summary`, `get_asset_dependencies`, `get_downstream_assets`, `get_risk_summary`)
+- **Automated Test Suite**: [test_functions.sql](test_functions.sql)
+- **Database Tested**: `datatrace_db` (PostgreSQL 19.0 via pgAdmin 4 Query Tool)
+
+### Verified Results
+
+| Check / Test Case | Observed Result | Status |
+| :--- | :--- | :---: |
+| **Function installation** | All four SQL functions successfully installed in `datatrace_db` | **PASS** |
+| **Security & volatility metadata** | All four functions configured with `SECURITY INVOKER` and `STABLE` | **PASS** |
+| **Function permissions** | `datatrace_app` has `EXECUTE` permission; `PUBLIC` does not have `EXECUTE` permission | **PASS** |
+| **Empty database testing** | Empty database test assertions passed | **PASS** |
+| **Automated test suite ([test_functions.sql](test_functions.sql))** | All 17 `[PASS]` notices returned successfully; runtime completed in **161 ms** | **PASS** |
+| **Graph & isolation edge cases** | Circular dependencies, diamond paths, shortest hop distances, inactive asset filtering, and cross-source isolation all passed | **PASS** |
+| **Risk summary calculation** | `get_risk_summary` returned the expected average risk score of **56.67** across `LOW`, `MEDIUM`, and `HIGH` test assessments | **PASS** |
+| **Transactional rollback & cleanup** | `ROLLBACK` completed successfully; post-rollback verification confirmed **0 records** in all six checked tables | **PASS** |
+
+### Known Behavior & Pending Scope
+
+- **Identity Sequence Behavior**: PostgreSQL `GENERATED ALWAYS AS IDENTITY` sequences may advance even when inserts inside `test_functions.sql` are rolled back (standard PostgreSQL sequence behavior).
+- **Still Pending**:
+  - **Backend integration** (Node.js + Express `pg` integration) remains **PENDING**.
+  - **End-to-end testing** (full React + Express + PostgreSQL workflows) remains **PENDING**.
