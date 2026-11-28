@@ -1,1 +1,5 @@
--- Database roles and permissions placeholder
+ALTER ROLE datatrace_app
+WITH PASSWORD 'YOUR_APP_PASSWORD';
+
+ALTER ROLE datatrace_reader
+WITH PASSWORD 'YOUR_READER_PASSWORD';
