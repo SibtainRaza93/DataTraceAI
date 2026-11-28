@@ -133,3 +133,39 @@ Runtime verification for the Phase 2.3 PostgreSQL transactions script in `datatr
   - **Commented production transaction templates** (Examples 1–3 in [transactions.sql](transactions.sql): atomic metadata discovery persistence, atomic simulation persistence, and asset criticality update) remain **PENDING** live verification.
   - **Backend transaction integration** (Node.js + Express `pg` single checked-out client transactions) remains **PENDING**.
   - **End-to-end testing** (full React + Express + PostgreSQL workflows) remains **PENDING**.
+
+---
+
+## Phase 2.4 — SQL Triggers Testing
+
+Runtime and regression verification for the Phase 2.4 PostgreSQL triggers in `datatrace_db`:
+
+- **Implementation File**: [triggers.sql](triggers.sql) (5 `SECURITY INVOKER` trigger functions and 11 triggers)
+- **Automated Test Suite**: [test_triggers.sql](test_triggers.sql)
+- **Database Tested**: `datatrace_db` (PostgreSQL 19.0 via pgAdmin 4 Query Tool)
+
+### Verified Results
+
+| Check / Test Case | Observed Result | Status |
+| :--- | :--- | :---: |
+| **Trigger installation ([triggers.sql](triggers.sql))** | Successfully installed **5 `SECURITY INVOKER` trigger functions** and **11 triggers** in `datatrace_db` in **113 ms** | **PASS** |
+| **Test script fix (`SQLSTATE 42704`)** | Corrected initial `PUBLIC` privilege check error (`42704`) using `pg_catalog.aclexplode` (`grantee = 0 AND privilege_type = 'EXECUTE'`) | **PASS** |
+| **Automated trigger suite ([test_triggers.sql](test_triggers.sql))** | All **10/10 `[PASS]` notices** returned in **163 ms** | **PASS** |
+| **Timestamp maintenance (`updated_at`)** | Verified automatic `updated_at` advancement on all four metadata tables (`data_sources`, `data_assets`, `asset_columns`, `asset_dependencies`) | **PASS** |
+| **Append-only `audit_logs` protection** | Verified protection at both privilege (`datatrace_app` `42501`) and trigger levels (admin direct `UPDATE`/`DELETE`/`TRUNCATE` & spoofed `source_id = NULL` blocked; legitimate `ON DELETE SET NULL` preserved) | **PASS** |
+| **Proposed change integrity** | Verified all 4 valid change types (`ADD_COLUMN`, `DELETE_COLUMN`, `RENAME_COLUMN`, `MODIFY_TYPE`) and all 10 negative checks | **PASS** |
+| **Impacted assets & parent ownership** | Verified `impacted_assets` integrity and blocked unsafe parent ownership reassignment (`data_assets.source_id`, `asset_columns.asset_id`, `risk_assessments.change_id`) | **PASS** |
+| **Historical preservation** | Verified status update after deactivation and separate column, asset, and source deletion cleanup via `ON DELETE SET NULL` | **PASS** |
+| **Functions regression ([test_functions.sql](test_functions.sql))** | **17/17 `[PASS]` notices** returned in **160 ms** | **PASS** |
+| **JOIN regression ([test_joins.sql](test_joins.sql))** | **11/11 `[PASS]` notices** returned in **134 ms** | **PASS** |
+| **Transactions regression ([transactions.sql](transactions.sql))** | **4/4 `[PASS]` notices** returned in **99 ms** | **PASS** |
+| **Combined Phase 2 regression total** | **42/42 `[PASS]` notices** across all four suites; total reported runtime **556 ms** | **PASS** |
+| **Post-rollback verification** | Confirmed **0 rows** across all eight internal tables after rollback | **PASS** |
+
+### Known Behavior & Pending Scope
+
+- **Identity Sequence Behavior**: PostgreSQL `GENERATED ALWAYS AS IDENTITY` sequences may advance despite transaction rollback (standard PostgreSQL sequence behavior).
+- **Still Pending Verification**:
+  - **Commented production transaction templates** (Examples 1–3 in [transactions.sql](transactions.sql)) remain **PENDING** live verification.
+  - **Backend integration** (Node.js + Express `pg` integration) remains **PENDING**.
+  - **End-to-end testing** (full React + Express + PostgreSQL workflows) remains **PENDING**.

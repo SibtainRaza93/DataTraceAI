@@ -57,6 +57,8 @@ DECLARE
     -- Columns
     v_col_root_pk             INTEGER;
     v_col_bridge_pk           INTEGER;
+    v_col_inactive_pk         INTEGER;
+    v_col_del_src_amt         INTEGER;
 
     -- Proposed changes
     v_chg_add_0               INTEGER;
@@ -166,10 +168,10 @@ BEGIN
     VALUES (v_src_main, 'public', v_tag || 'standalone_tbl', 'TABLE', 'LOW', TRUE)
     RETURNING asset_id INTO v_standalone;
 
-    INSERT INTO public.data_assets (
-        source_id, schema_name, asset_name, asset_type, criticality, is_active, deactivated_at
-    )
-    VALUES (v_src_main, 'public', v_tag || 'inactive_tbl', 'TABLE', 'LOW', FALSE, NOW())
+    -- Create v_inactive_asset initially ACTIVE so strict simulation triggers
+    -- allow seeding a simulation before it is later soft-deactivated.
+    INSERT INTO public.data_assets (source_id, schema_name, asset_name, asset_type, criticality, is_active)
+    VALUES (v_src_main, 'public', v_tag || 'inactive_tbl', 'TABLE', 'LOW', TRUE)
     RETURNING asset_id INTO v_inactive_asset;
 
     INSERT INTO public.data_assets (source_id, schema_name, asset_name, asset_type, criticality, is_active)
@@ -222,8 +224,16 @@ BEGIN
         (v_view_rep, 'bridge_id', 1, 'integer', TRUE, FALSE, FALSE, TRUE),
         (v_view_rep, 'leaf_count', 2, 'integer', TRUE, FALSE, FALSE, TRUE),
         (v_standalone, 'id', 1, 'integer', FALSE, TRUE, FALSE, TRUE),
-        (v_leaf_inactive_edge, 'id', 1, 'integer', FALSE, TRUE, FALSE, TRUE),
-        (v_inactive_asset, 'id', 1, 'integer', FALSE, TRUE, FALSE, TRUE);
+        (v_leaf_inactive_edge, 'id', 1, 'integer', FALSE, TRUE, FALSE, TRUE);
+
+    -- Active columns for v_inactive_asset and v_del_src_asset (needed by strict triggers)
+    INSERT INTO public.asset_columns (asset_id, column_name, ordinal_position, data_type, is_nullable, is_primary_key, is_active)
+    VALUES (v_inactive_asset, 'id', 1, 'integer', FALSE, TRUE, TRUE)
+    RETURNING column_id INTO v_col_inactive_pk;
+
+    INSERT INTO public.asset_columns (asset_id, column_name, ordinal_position, data_type, numeric_precision, numeric_scale, is_nullable, is_active)
+    VALUES (v_del_src_asset, 'amount', 1, 'numeric', 10, 2, FALSE, TRUE)
+    RETURNING column_id INTO v_col_del_src_amt;
 
     -- Columns in v_src_other (2 active columns)
     INSERT INTO public.asset_columns (asset_id, column_name, ordinal_position, data_type, is_nullable, is_primary_key, is_active)
@@ -301,7 +311,7 @@ BEGIN
     )
     VALUES (
         v_src_main, v_tag || 'main_source', v_inactive_asset, 'public',
-        v_tag || 'inactive_tbl', NULL, 'id', 'RENAME_COLUMN',
+        v_tag || 'inactive_tbl', v_col_inactive_pk, 'id', 'RENAME_COLUMN',
         '{"new_column_name": "inactive_id"}'::jsonb
     )
     RETURNING change_id INTO v_chg_inact_tgt;
@@ -313,7 +323,7 @@ BEGIN
     )
     VALUES (
         v_src_deleted, v_tag || 'deleted_source', v_del_src_asset, 'public',
-        v_tag || 'del_src_tbl', NULL, 'amount', 'MODIFY_TYPE',
+        v_tag || 'del_src_tbl', v_col_del_src_amt, 'amount', 'MODIFY_TYPE',
         '{"old_data_type": "numeric(10,2)", "new_data_type": "numeric(12,2)"}'::jsonb
     )
     RETURNING change_id INTO v_chg_del_src;
@@ -355,8 +365,14 @@ BEGIN
     ) AS v(chg_id, asset_id, asset_name, atype, crit, itype, hop, dpath)
       ON v.chg_id = ra.change_id;
 
-    -- Delete temporary v_purged_asset and v_src_deleted to test MISSING live state
-    -- and snapshot preservation via ON DELETE SET NULL (rolled back at end).
+    -- Soft-deactivate v_inactive_asset, delete v_purged_asset, and delete v_src_deleted
+    -- AFTER simulation and impact records exist so strict triggers pass on INSERT
+    -- and INACTIVE / MISSING / ON DELETE SET NULL historical cases remain tested.
+    UPDATE public.data_assets
+    SET is_active      = FALSE,
+        deactivated_at = NOW()
+    WHERE asset_id = v_inactive_asset;
+
     DELETE FROM public.data_assets  WHERE asset_id  = v_purged_asset;
     DELETE FROM public.data_sources WHERE source_id = v_src_deleted;
 
