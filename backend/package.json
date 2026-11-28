@@ -1,0 +1,9 @@
+{
+  "name": "datatrace-ai-backend",
+  "version": "1.0.0",
+  "description": "Backend service for DataTrace AI",
+  "main": "server.js",
+  "scripts": {},
+  "dependencies": {},
+  "devDependencies": {}
+}
