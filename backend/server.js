@@ -1,12 +1,14 @@
-require("dotenv").config();
+const path = require("path");
+require("dotenv").config({ path: path.resolve(__dirname, ".env") });
 
 const express = require("express");
 const cors = require("cors");
 const pool = require("./config/db");
+const { notFoundHandler, errorHandler } = require("./middleware/errorHandler");
 
 const app = express();
 
-// Middleware
+// Core middleware
 app.use(cors());
 app.use(express.json());
 
@@ -31,7 +33,6 @@ app.get("/api/health/db", async (req, res) => {
             status: "connected",
             ...result.rows[0]
         });
-
     } catch (error) {
         console.error("Database error:", error.message);
 
@@ -42,9 +43,60 @@ app.get("/api/health/db", async (req, res) => {
     }
 });
 
-// Start server
-const PORT = process.env.PORT || 5000;
+// Centralized 404 and error handling middleware
+app.use(notFoundHandler);
+app.use(errorHandler);
 
-app.listen(PORT, () => {
-    console.log(`DataTrace AI running on port ${PORT}`);
-});
+const PORT = process.env.PORT || 5000;
+let serverInstance = null;
+let isShuttingDown = false;
+
+function startServer(port = PORT) {
+    serverInstance = app.listen(port, () => {
+        console.log(`DataTrace AI running on port ${serverInstance.address().port}`);
+    });
+    return serverInstance;
+}
+
+async function shutdown(signal) {
+    if (isShuttingDown) {
+        return;
+    }
+    isShuttingDown = true;
+    console.log(`Received ${signal}. Shutting down gracefully...`);
+
+    const forceExitTimer = setTimeout(() => {
+        console.error("Graceful shutdown timed out. Exiting.");
+        process.exit(1);
+    }, 10000);
+    forceExitTimer.unref();
+
+    try {
+        if (serverInstance) {
+            await new Promise((resolve, reject) => {
+                serverInstance.close((err) => (err ? reject(err) : resolve()));
+                if (typeof serverInstance.closeAllConnections === "function") {
+                    serverInstance.closeAllConnections();
+                }
+            });
+        }
+        await pool.end();
+        console.log("HTTP server and PostgreSQL pool closed.");
+        process.exit(0);
+    } catch (error) {
+        console.error("Error during shutdown:", error.message);
+        process.exit(1);
+    }
+}
+
+if (require.main === module) {
+    startServer();
+    process.on("SIGINT", () => shutdown("SIGINT"));
+    process.on("SIGTERM", () => shutdown("SIGTERM"));
+}
+
+module.exports = {
+    app,
+    startServer,
+    shutdown
+};
