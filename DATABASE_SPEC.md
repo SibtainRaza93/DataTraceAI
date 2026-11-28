@@ -1,404 +1,768 @@
-# DataTrace AI — Database Specification (`DATABASE_SPEC.md`)
+# DataTrace AI — Database Specification
 
-> **Status:** **PROPOSED SPECIFICATION — PENDING TEAM APPROVAL**  
-> All schemas, tables, columns, views, functions, and triggers defined in this document are proposed designs for team alignment across the Database, Backend, and Frontend branches. They are **not yet implemented** in `database/*.sql`.
+## 1. Database Architecture Overview
 
----
+DataTrace AI uses a **two-database architecture** running on PostgreSQL 19.0 (`localhost:5432`) to enforce strict separation between application metadata and the inspected target database:
 
-## 1. Overview & Architecture
+| Database | Purpose | Backend Role | Access Level |
+| :--- | :--- | :--- | :--- |
+| `datatrace_db` | Internal application database storing registered sources, discovered metadata, lineage edges, simulated changes, risk assessments, impacted assets, and audit logs. | `datatrace_app` | Controlled Read/Write (`SELECT`, `INSERT`, `UPDATE`, `DELETE` on 7 core tables; append-only `SELECT`, `INSERT` on `audit_logs`; sequence `USAGE`/`SELECT`; no DDL, no ownership) |
+| `ecommerce_db` | Fictional e-commerce target database used for schema discovery, dependency graph construction, and impact simulation. | `datatrace_reader` | Strictly Read-Only (`SELECT` on tables/views and catalog metadata; no writes, no DDL, no ownership) |
 
-- **Target DBMS:** PostgreSQL 18 (administered via pgAdmin 4 / `psql`)
-- **Database Name:** `datatrace_db`
-- **Connection Model:** Single configured local PostgreSQL connection (`pg.Pool` via `backend/config/db.js`)
-- **Architecture Principle:** Normalized relational metadata storage (`datatrace` schema) paired with a realistic target enterprise schema (`demo_company` schema) inside `datatrace_db`. All backend interactions use raw parameterized SQL via `pg` (no ORM).
+### Core Architectural Principles
 
-### Schema Separation
-
-| Schema | Purpose | Ownership / Usage |
-| :--- | :--- | :--- |
-| `datatrace` | Application metadata, discovered catalog snapshots, dependency edges, and impact analysis history | Read/written by Backend REST API (`pg`) |
-| `demo_company` | Realistic target business database used for live schema discovery, lineage extraction, and non-destructive simulation | Inspected read-only by discovery queries; seeded via `sample_data.sql` |
-
-> **Important PostgreSQL `search_path` Rule:** Because PostgreSQL defaults `search_path` to `"$user", public`, all application SQL queries **must explicitly schema-qualify** tables and views (e.g., `datatrace.assets`, `demo_company.orders`). Schema discovery queries must explicitly filter for target schemas (default `demo_company`) and exclude `datatrace`, `pg_catalog`, and `information_schema`.
+1. **Non-Invasive Discovery**: Schema discovery queries only `pg_catalog` and `information_schema` in `ecommerce_db`. It never queries business records (`SELECT * FROM customers`, etc.).
+2. **Non-Destructive Simulation**: Proposed schema changes (`ADD_COLUMN`, `DELETE_COLUMN`, `RENAME_COLUMN`, `MODIFY_TYPE`) are recorded and evaluated in `datatrace_db` using metadata and graph traversal. They are **never** executed against `ecommerce_db`.
+3. **Zero Plaintext Passwords in Database**: `data_sources` stores a `credential_env_key` (for example `TARGET_DB_PASSWORD`) instead of a password. The Node.js backend must validate `credential_env_key` against an explicit allowlist of approved target password variables before reading `process.env`.
+4. **History Preservation Across Refreshes**: Live assets use soft-deactivation (`is_active`, `deactivated_at`), manual dependencies (`MANUAL`) are never deactivated by discovery refresh, and simulation tables store snapshot fields with `ON DELETE SET NULL` foreign keys.
 
 ---
 
-## 2. Entity-Relationship Diagram (Proposed)
+## 2. Entity-Relationship Diagrams
+
+### 2.1 Internal Application Database (`datatrace_db`)
 
 ```mermaid
 erDiagram
-    DATATRACE_ASSETS {
-        serial asset_id PK
+    data_sources ||--o{ data_assets : registers
+    data_sources ||--o{ proposed_changes : scopes
+    data_sources ||--o{ audit_logs : logs
+
+    data_assets ||--o{ asset_columns : contains
+    data_assets ||--o{ asset_dependencies : upstream_in
+    data_assets ||--o{ asset_dependencies : downstream_in
+    data_assets ||--o{ proposed_changes : targets
+    data_assets ||--o{ impacted_assets : referenced_by
+
+    asset_columns ||--o{ proposed_changes : targets_column
+
+    proposed_changes ||--|| risk_assessments : produces
+    risk_assessments ||--o{ impacted_assets : records
+
+    data_sources {
+        integer source_id PK
+        varchar source_name UK
+        varchar db_engine
+        varchar host
+        integer port
+        varchar database_name
+        varchar default_schema
+        varchar db_username
+        varchar credential_env_key
+        varchar ssl_mode
+        boolean is_read_only
+        varchar status
+        timestamptz last_connected_at
+        timestamptz last_discovered_at
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    data_assets {
+        integer asset_id PK
+        integer source_id FK
         varchar schema_name
         varchar asset_name
         varchar asset_type
-        boolean is_active
+        varchar criticality
         text description
+        text view_definition
+        boolean is_active
         timestamptz discovered_at
+        timestamptz last_seen_at
+        timestamptz deactivated_at
+        timestamptz created_at
         timestamptz updated_at
     }
 
-    DATATRACE_ASSET_COLUMNS {
-        serial column_id PK
+    asset_columns {
+        integer column_id PK
         integer asset_id FK
         varchar column_name
-        varchar data_type
-        boolean is_nullable
-        boolean is_primary_key
-        boolean is_foreign_key
-        text column_default
         integer ordinal_position
+        varchar data_type
+        varchar udt_name
+        integer character_maximum_length
+        integer numeric_precision
+        integer numeric_scale
+        boolean is_nullable
+        text column_default
+        boolean is_primary_key
+        boolean is_unique
+        boolean is_foreign_key
+        varchar fk_constraint_name
+        varchar referenced_schema
+        varchar referenced_table
+        varchar referenced_column
         boolean is_active
-        timestamptz created_at
-        timestamptz updated_at
+        timestamptz last_seen_at
+        timestamptz deactivated_at
     }
 
-    DATATRACE_DEPENDENCIES {
-        serial dependency_id PK
-        integer source_asset_id FK
-        integer target_asset_id FK
-        integer source_column_id FK
-        integer target_column_id FK
+    asset_dependencies {
+        integer dependency_id PK
+        integer source_id FK
+        integer upstream_asset_id FK
+        integer downstream_asset_id FK
         varchar dependency_type
         varchar constraint_name
-        varchar confidence
+        jsonb column_mappings
+        varchar confidence_level
+        text description
+        boolean is_active
+        timestamptz last_seen_at
+    }
+
+    proposed_changes {
+        integer change_id PK
+        integer source_id FK
+        varchar source_name_snapshot
+        integer target_asset_id FK
+        varchar target_schema_name
+        varchar target_asset_name
+        integer target_column_id FK
+        varchar target_column_name
+        varchar change_type
+        jsonb change_details
+        text rationale
+        varchar proposed_by
+        varchar status
         timestamptz created_at
     }
 
-    DATATRACE_ANALYSIS_RUNS {
-        serial run_id PK
-        integer target_asset_id FK
-        integer target_column_id FK
-        varchar target_asset_name
-        varchar target_column_name
-        varchar change_type
-        jsonb proposed_details
+    risk_assessments {
+        integer assessment_id PK
+        integer change_id FK
         integer risk_score
         varchar risk_level
         integer direct_impact_count
         integer indirect_impact_count
         integer total_impact_count
+        integer max_traversal_depth
+        jsonb score_breakdown
+        jsonb recommendations
         text summary
+        timestamptz assessed_at
+    }
+
+    impacted_assets {
+        integer impact_id PK
+        integer assessment_id FK
+        integer asset_id FK
+        varchar asset_schema_name
+        varchar asset_name
+        varchar asset_type_snapshot
+        varchar criticality_snapshot
+        varchar impact_type
+        integer hop_distance
+        jsonb dependency_path
+        text impact_reason
         timestamptz created_at
     }
 
-    DATATRACE_IMPACT_RESULTS {
-        serial impact_id PK
-        integer run_id FK
-        integer impacted_asset_id FK
-        varchar impacted_asset_name
-        varchar impacted_asset_type
-        varchar impact_scope
-        integer hop_depth
-        varchar dependency_type
-        varchar impact_status
-        text dependency_path
-        text reason
+    audit_logs {
+        integer log_id PK
+        integer source_id FK
+        varchar event_type
+        varchar entity_type
+        integer entity_id
+        varchar actor
+        text action_summary
+        jsonb details
         timestamptz created_at
     }
+```
 
-    DEMO_CUSTOMERS {
-        serial customer_id PK
-        varchar full_name
-        varchar email
+### 2.2 Target Demo Database (`ecommerce_db`)
+
+```mermaid
+erDiagram
+    customers ||--o{ orders : places
+    categories ||--o{ categories : parent_of
+    categories ||--o{ products : classifies
+    orders ||--|{ order_items : contains
+    products ||--o{ order_items : ordered_in
+    orders ||--o{ payments : paid_by
+    orders ||--o{ shipments : fulfilled_by
+
+    customers {
+        integer customer_id PK
+        varchar customer_code UK
+        varchar first_name
+        varchar last_name
+        varchar email UK
         varchar phone
         varchar city
-        varchar status
+        varchar state
+        varchar country
+        varchar account_status
         timestamptz created_at
     }
 
-    DEMO_PRODUCTS {
-        serial product_id PK
-        varchar sku
+    categories {
+        integer category_id PK
+        varchar category_code UK
+        varchar category_name UK
+        text description
+        integer parent_category_id FK
+        boolean is_active
+        timestamptz created_at
+    }
+
+    products {
+        integer product_id PK
+        varchar sku UK
         varchar product_name
-        varchar category
+        integer category_id FK
         numeric unit_price
         integer stock_quantity
         boolean is_active
         timestamptz created_at
     }
 
-    DEMO_ORDERS {
-        serial order_id PK
+    orders {
+        integer order_id PK
+        varchar order_number UK
         integer customer_id FK
-        timestamptz order_date
         varchar order_status
+        timestamptz order_date
+        numeric subtotal_amount
+        numeric tax_amount
+        numeric shipping_fee
         numeric total_amount
+        varchar shipping_address
     }
 
-    DEMO_ORDER_ITEMS {
-        serial order_item_id PK
+    order_items {
+        integer order_item_id PK
         integer order_id FK
         integer product_id FK
         integer quantity
         numeric unit_price
+        numeric line_total
     }
 
-    DEMO_PAYMENTS {
-        serial payment_id PK
+    payments {
+        integer payment_id PK
+        varchar payment_reference UK
         integer order_id FK
-        timestamptz payment_date
         varchar payment_method
-        numeric amount
         varchar payment_status
+        numeric amount
+        timestamptz paid_at
+        timestamptz created_at
     }
 
-    DATATRACE_ASSETS ||--o{ DATATRACE_ASSET_COLUMNS : "has columns"
-    DATATRACE_ASSETS ||--o{ DATATRACE_DEPENDENCIES : "upstream source"
-    DATATRACE_ASSETS ||--o{ DATATRACE_DEPENDENCIES : "downstream target"
-    DATATRACE_ASSET_COLUMNS ||--o{ DATATRACE_DEPENDENCIES : "source column"
-    DATATRACE_ASSET_COLUMNS ||--o{ DATATRACE_DEPENDENCIES : "target column"
-    DATATRACE_ASSETS ||--o{ DATATRACE_ANALYSIS_RUNS : "analyzed asset"
-    DATATRACE_ASSET_COLUMNS ||--o{ DATATRACE_ANALYSIS_RUNS : "analyzed column"
-    DATATRACE_ANALYSIS_RUNS ||--o{ DATATRACE_IMPACT_RESULTS : "produces impacts"
-    DATATRACE_ASSETS ||--o{ DATATRACE_IMPACT_RESULTS : "impacted asset"
-
-    DEMO_CUSTOMERS ||--o{ DEMO_ORDERS : "places"
-    DEMO_ORDERS ||--o{ DEMO_ORDER_ITEMS : "contains"
-    DEMO_PRODUCTS ||--o{ DEMO_ORDER_ITEMS : "ordered in"
-    DEMO_ORDERS ||--o{ DEMO_PAYMENTS : "paid by"
+    shipments {
+        integer shipment_id PK
+        varchar tracking_number UK
+        integer order_id FK
+        varchar carrier_name
+        varchar shipment_status
+        timestamptz shipped_at
+        timestamptz delivered_at
+        timestamptz created_at
+    }
 ```
 
+> **Note on Reporting View**: `ecommerce_db` also includes `public.order_fulfillment_summary` (`VIEW`), which joins `orders`, `customers`, `payments`, and `shipments`.
+
 ---
 
-## 3. Proposed Schema 1: `datatrace` (Application Metadata)
+## 3. `datatrace_db` Table Specifications
 
-### 3.1 `datatrace.assets`
+All tables reside in schema `public` of `datatrace_db` and are defined in [database/schema.sql](database/schema.sql). All primary keys use `INTEGER GENERATED ALWAYS AS IDENTITY` so Node.js `pg` parses them as native JavaScript numbers.
 
-- **Purpose:** Stores discovered tables and views from the target schema (`demo_company`). Preserves stable `asset_id` values across repeated metadata syncs via `(schema_name, asset_name)` upserts and soft-deactivation (`is_active = FALSE`) so historical `analysis_runs` remain intact.
+### 3.1 `public.data_sources`
 
-| Column | Data Type | Constraints & Defaults | Description |
+**Purpose**: Registers target PostgreSQL databases that DataTrace AI connects to for metadata discovery.
+
+| Column | Data Type | Nullable | Default | Constraints / Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| `source_id` | `INTEGER` | `NO` | Identity | `PRIMARY KEY` (`GENERATED ALWAYS AS IDENTITY`) |
+| `source_name` | `VARCHAR(120)` | `NO` | — | `UNIQUE` (`uq_data_sources_name`) |
+| `description` | `TEXT` | `YES` | `NULL` | Optional source summary |
+| `db_engine` | `VARCHAR(30)` | `NO` | `'POSTGRESQL'` | `CHECK (db_engine IN ('POSTGRESQL'))` |
+| `host` | `VARCHAR(255)` | `NO` | — | Database host name or IP |
+| `port` | `INTEGER` | `NO` | `5432` | `CHECK (port BETWEEN 1 AND 65535)` |
+| `database_name` | `VARCHAR(120)` | `NO` | — | Target database name (e.g., `ecommerce_db`) |
+| `default_schema` | `VARCHAR(120)` | `NO` | `'public'` | Default schema scope |
+| `db_username` | `VARCHAR(120)` | `NO` | — | Read-only role name (e.g., `datatrace_reader`) |
+| `credential_env_key` | `VARCHAR(120)` | `NO` | `'TARGET_DB_PASSWORD'` | Approved env var key (must match backend allowlist) |
+| `ssl_mode` | `VARCHAR(20)` | `NO` | `'disable'` | `CHECK (ssl_mode IN ('disable','allow','prefer','require','verify-ca','verify-full'))` |
+| `is_read_only` | `BOOLEAN` | `NO` | `TRUE` | Indicates read-only connection policy |
+| `status` | `VARCHAR(20)` | `NO` | `'PENDING'` | `CHECK (status IN ('PENDING','CONNECTED','ERROR','DISABLED'))` |
+| `last_connected_at` | `TIMESTAMPTZ` | `YES` | `NULL` | Last successful connection timestamp |
+| `last_discovered_at` | `TIMESTAMPTZ` | `YES` | `NULL` | Last completed discovery timestamp |
+| `created_at` | `TIMESTAMPTZ` | `NO` | `NOW()` | Creation timestamp |
+| `updated_at` | `TIMESTAMPTZ` | `NO` | `NOW()` | Last update timestamp |
+
+### 3.2 `public.data_assets`
+
+**Purpose**: Stores discovered `TABLE` and `VIEW` assets belonging to a registered data source, along with business criticality (`LOW`, `MEDIUM`, `HIGH`).
+
+| Column | Data Type | Nullable | Default | Constraints / Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| `asset_id` | `INTEGER` | `NO` | Identity | `PRIMARY KEY` (`GENERATED ALWAYS AS IDENTITY`) |
+| `source_id` | `INTEGER` | `NO` | — | `FK` → `data_sources(source_id)` `ON DELETE CASCADE` |
+| `schema_name` | `VARCHAR(120)` | `NO` | — | Schema name (e.g., `public`) |
+| `asset_name` | `VARCHAR(120)` | `NO` | — | Table or view name |
+| `asset_type` | `VARCHAR(20)` | `NO` | — | `CHECK (asset_type IN ('TABLE', 'VIEW'))` |
+| `criticality` | `VARCHAR(10)` | `NO` | `'MEDIUM'` | `CHECK (criticality IN ('LOW', 'MEDIUM', 'HIGH'))` |
+| `description` | `TEXT` | `YES` | `NULL` | Asset description or PG comment |
+| `view_definition` | `TEXT` | `YES` | `NULL` | SQL definition when `asset_type = 'VIEW'` |
+| `is_active` | `BOOLEAN` | `NO` | `TRUE` | `FALSE` when absent in latest discovery |
+| `discovered_at` | `TIMESTAMPTZ` | `NO` | `NOW()` | First discovery timestamp |
+| `last_seen_at` | `TIMESTAMPTZ` | `NO` | `NOW()` | Most recent discovery timestamp |
+| `deactivated_at` | `TIMESTAMPTZ` | `YES` | `NULL` | Set when `is_active` transitions to `FALSE` |
+| `created_at` | `TIMESTAMPTZ` | `NO` | `NOW()` | Creation timestamp |
+| `updated_at` | `TIMESTAMPTZ` | `NO` | `NOW()` | Last update timestamp |
+
+- **Unique Constraints**:
+  - `uq_data_assets_source_schema_name`: `UNIQUE (source_id, schema_name, asset_name)`
+  - `uq_data_assets_source_asset_id`: `UNIQUE (source_id, asset_id)` (supports composite same-source FKs in `asset_dependencies`)
+- **Check Constraints**: `chk_data_assets_type`, `chk_data_assets_criticality`, `chk_data_assets_active_state` (`(is_active = TRUE AND deactivated_at IS NULL) OR (is_active = FALSE)`)
+
+### 3.3 `public.asset_columns`
+
+**Purpose**: Stores column structure, types, nullability, defaults, and key/constraint indicators needed for schema browsing and column-level change simulations.
+
+| Column | Data Type | Nullable | Default | Constraints / Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| `column_id` | `INTEGER` | `NO` | Identity | `PRIMARY KEY` (`GENERATED ALWAYS AS IDENTITY`) |
+| `asset_id` | `INTEGER` | `NO` | — | `FK` → `data_assets(asset_id)` `ON DELETE CASCADE` |
+| `column_name` | `VARCHAR(120)` | `NO` | — | Column name |
+| `ordinal_position` | `INTEGER` | `NO` | — | `CHECK (ordinal_position >= 1)` |
+| `data_type` | `VARCHAR(120)` | `NO` | — | SQL data type from `information_schema` |
+| `udt_name` | `VARCHAR(120)` | `YES` | `NULL` | PostgreSQL underlying type name (e.g., `int4`, `varchar`) |
+| `character_maximum_length` | `INTEGER` | `YES` | `NULL` | `CHECK (NULL OR > 0)` |
+| `numeric_precision` | `INTEGER` | `YES` | `NULL` | `CHECK (NULL OR > 0)` |
+| `numeric_scale` | `INTEGER` | `YES` | `NULL` | Unconstrained integer (PostgreSQL supports negative `numeric` scales) |
+| `is_nullable` | `BOOLEAN` | `NO` | `TRUE` | Nullability flag |
+| `column_default` | `TEXT` | `YES` | `NULL` | Default expression |
+| `is_primary_key` | `BOOLEAN` | `NO` | `FALSE` | `TRUE` if part of table's primary key |
+| `is_unique` | `BOOLEAN` | `NO` | `FALSE` | `TRUE` only for single-column unique constraints (`key_column_count = 1`) |
+| `is_foreign_key` | `BOOLEAN` | `NO` | `FALSE` | `TRUE` if part of one or more foreign keys |
+| `fk_constraint_name` | `VARCHAR(120)` | `YES` | `NULL` | Primary FK constraint name summary if applicable |
+| `referenced_schema` | `VARCHAR(120)` | `YES` | `NULL` | Referenced schema summary if FK |
+| `referenced_table` | `VARCHAR(120)` | `YES` | `NULL` | Referenced table summary if FK |
+| `referenced_column` | `VARCHAR(120)` | `YES` | `NULL` | Referenced column summary if FK |
+| `is_active` | `BOOLEAN` | `NO` | `TRUE` | `FALSE` if column removed in later discovery |
+| `last_seen_at` | `TIMESTAMPTZ` | `NO` | `NOW()` | Most recent discovery timestamp |
+| `deactivated_at` | `TIMESTAMPTZ` | `YES` | `NULL` | Set when `is_active` becomes `FALSE` |
+| `created_at` | `TIMESTAMPTZ` | `NO` | `NOW()` | Creation timestamp |
+| `updated_at` | `TIMESTAMPTZ` | `NO` | `NOW()` | Last update timestamp |
+
+- **Unique Constraints**: `uq_asset_columns_asset_name` (`UNIQUE (asset_id, column_name)`)
+- **Constraint Metadata Notes**:
+  - **Composite Unique Constraints**: A composite unique constraint (e.g., `uq_order_items_order_product` on `(order_id, product_id)`) enforces uniqueness of the tuple, **not** of each individual column. Only single-column unique constraints (`key_column_count = 1` in Query 5 of [database/discovery_queries.sql](database/discovery_queries.sql)) should set `is_unique = TRUE`.
+  - **Multiple Foreign Keys per Column**: A column may participate in multiple foreign key constraints. All FK relationships are captured in `asset_dependencies` (keyed per `constraint_name` with `column_mappings`), whereas `asset_columns` stores a quick single-FK summary (`fk_constraint_name`, `referenced_*`).
+
+### 3.4 `public.asset_dependencies`
+
+**Purpose**: Stores directed lineage relationships (`upstream_asset_id` → `downstream_asset_id`) discovered from foreign keys, SQL views, or registered manually by users.
+
+| Column | Data Type | Nullable | Default | Constraints / Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| `dependency_id` | `INTEGER` | `NO` | Identity | `PRIMARY KEY` (`GENERATED ALWAYS AS IDENTITY`) |
+| `source_id` | `INTEGER` | `NO` | — | Source owning both endpoints |
+| `upstream_asset_id` | `INTEGER` | `NO` | — | Referenced / parent asset |
+| `downstream_asset_id` | `INTEGER` | `NO` | — | Referencing / dependent asset |
+| `dependency_type` | `VARCHAR(20)` | `NO` | — | `CHECK (dependency_type IN ('FOREIGN_KEY','VIEW_REFERENCE','MANUAL'))` |
+| `constraint_name` | `VARCHAR(120)` | `YES` | `NULL` | FK constraint name (`NULL` for view/manual) |
+| `column_mappings` | `JSONB` | `NO` | `'[]'::jsonb` | `CHECK (jsonb_typeof(column_mappings) = 'array')` |
+| `confidence_level` | `VARCHAR(20)` | `NO` | `'STRUCTURAL'` | `CHECK (confidence_level IN ('STRUCTURAL','DECLARED','INFERRED'))` |
+| `description` | `TEXT` | `YES` | `NULL` | Optional notes (especially for `MANUAL` edges) |
+| `is_active` | `BOOLEAN` | `NO` | `TRUE` | Soft-deactivation flag for dropped FKs/views |
+| `last_seen_at` | `TIMESTAMPTZ` | `NO` | `NOW()` | Most recent discovery timestamp |
+| `created_at` | `TIMESTAMPTZ` | `NO` | `NOW()` | Creation timestamp |
+| `updated_at` | `TIMESTAMPTZ` | `NO` | `NOW()` | Last update timestamp |
+
+- **Same-Source Integrity Enforcement**:
+  - `fk_asset_dependencies_upstream_same_source`: `FOREIGN KEY (source_id, upstream_asset_id) REFERENCES data_assets(source_id, asset_id) ON DELETE CASCADE`
+  - `fk_asset_dependencies_downstream_same_source`: `FOREIGN KEY (source_id, downstream_asset_id) REFERENCES data_assets(source_id, asset_id) ON DELETE CASCADE`
+  - These composite FKs make cross-source dependency edges impossible at the database level.
+- **Duplicate Prevention**:
+  - `uq_asset_dependencies_edge`: `UNIQUE NULLS NOT DISTINCT (source_id, upstream_asset_id, downstream_asset_id, dependency_type, constraint_name)`. Uses PostgreSQL `NULLS NOT DISTINCT` so duplicate `MANUAL` or `VIEW_REFERENCE` edges (where `constraint_name` is `NULL`) are rejected.
+- **Cycles Allowed**: Self-loops (`categories` → `categories`) and multi-node cycles are permitted; backend traversal maintains a `visited` set for cycle-safe BFS/DFS.
+
+### 3.5 `public.proposed_changes`
+
+**Purpose**: Records simulated schema change requests without modifying the target database.
+
+| Column | Data Type | Nullable | Default | Constraints / Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| `change_id` | `INTEGER` | `NO` | Identity | `PRIMARY KEY` (`GENERATED ALWAYS AS IDENTITY`) |
+| `source_id` | `INTEGER` | `YES` | `NULL` | `FK` → `data_sources(source_id)` `ON DELETE SET NULL` |
+| `source_name_snapshot` | `VARCHAR(120)` | `NO` | — | Snapshot of `source_name` |
+| `target_asset_id` | `INTEGER` | `YES` | `NULL` | `FK` → `data_assets(asset_id)` `ON DELETE SET NULL` |
+| `target_schema_name` | `VARCHAR(120)` | `NO` | — | Snapshot of schema name |
+| `target_asset_name` | `VARCHAR(120)` | `NO` | — | Snapshot of asset name |
+| `target_column_id` | `INTEGER` | `YES` | `NULL` | `FK` → `asset_columns(column_id)` `ON DELETE SET NULL`; must be `NULL` for `ADD_COLUMN` |
+| `target_column_name` | `VARCHAR(120)` | `NO` | — | Snapshot or proposed column name (`CHECK (length(btrim(target_column_name)) > 0)`) |
+| `change_type` | `VARCHAR(40)` | `NO` | — | `CHECK (change_type IN ('ADD_COLUMN','DELETE_COLUMN','RENAME_COLUMN','MODIFY_TYPE'))` |
+| `change_details` | `JSONB` | `NO` | `'{}'::jsonb` | Change parameters such as `new_type`, `new_name`, `data_type` (`CHECK` JSON object) |
+| `rationale` | `TEXT` | `YES` | `NULL` | User justification or ticket reference |
+| `proposed_by` | `VARCHAR(100)` | `NO` | `'system'` | Initiator name |
+| `status` | `VARCHAR(20)` | `NO` | `'ANALYZED'` | `CHECK (status IN ('PENDING','ANALYZED','ARCHIVED'))` |
+| `created_at` | `TIMESTAMPTZ` | `NO` | `NOW()` | Simulation timestamp |
+
+- **Check Constraints**:
+  - `chk_proposed_changes_type`: `change_type IN ('ADD_COLUMN', 'DELETE_COLUMN', 'RENAME_COLUMN', 'MODIFY_TYPE')`
+  - `chk_proposed_changes_column_name_required`: `length(btrim(target_column_name)) > 0`
+  - `chk_proposed_changes_add_column_no_existing_id`: `change_type <> 'ADD_COLUMN' OR target_column_id IS NULL` (ensures `ADD_COLUMN` simulates cleanly without an existing column row)
+
+### 3.6 `public.risk_assessments`
+
+**Purpose**: Stores explainable rule-based risk scores, severity levels (`LOW`, `MEDIUM`, `HIGH`), impact counts, score breakdown, and mitigation recommendations (1:1 with `proposed_changes`).
+
+| Column | Data Type | Nullable | Default | Constraints / Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| `assessment_id` | `INTEGER` | `NO` | Identity | `PRIMARY KEY` (`GENERATED ALWAYS AS IDENTITY`) |
+| `change_id` | `INTEGER` | `NO` | — | `UNIQUE`, `FK` → `proposed_changes(change_id)` `ON DELETE CASCADE` |
+| `risk_score` | `INTEGER` | `NO` | — | `CHECK (risk_score BETWEEN 0 AND 100)` |
+| `risk_level` | `VARCHAR(15)` | `NO` | — | `CHECK (risk_level IN ('LOW','MEDIUM','HIGH'))` |
+| `direct_impact_count` | `INTEGER` | `NO` | `0` | `CHECK (>= 0)` |
+| `indirect_impact_count` | `INTEGER` | `NO` | `0` | `CHECK (>= 0)` |
+| `total_impact_count` | `INTEGER` | `NO` | `0` | `CHECK (total_impact_count = direct_impact_count + indirect_impact_count)` |
+| `max_traversal_depth` | `INTEGER` | `NO` | `0` | `CHECK (>= 0)` |
+| `score_breakdown` | `JSONB` | `NO` | `'{}'::jsonb` | Heuristic rule weights (`CHECK` JSON object) |
+| `recommendations` | `JSONB` | `NO` | `'[]'::jsonb` | Array of actionable recommendations (`CHECK` JSON array) |
+| `summary` | `TEXT` | `NO` | — | Human-readable summary for reports and viva demo |
+| `assessed_at` | `TIMESTAMPTZ` | `NO` | `NOW()` | Assessment timestamp |
+
+### 3.7 `public.impacted_assets`
+
+**Purpose**: Lists every direct (`hop_distance = 1`) and indirect (`hop_distance >= 2`) impacted asset discovered during simulation traversal.
+
+| Column | Data Type | Nullable | Default | Constraints / Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| `impact_id` | `INTEGER` | `NO` | Identity | `PRIMARY KEY` (`GENERATED ALWAYS AS IDENTITY`) |
+| `assessment_id` | `INTEGER` | `NO` | — | `FK` → `risk_assessments(assessment_id)` `ON DELETE CASCADE` |
+| `asset_id` | `INTEGER` | `YES` | `NULL` | `FK` → `data_assets(asset_id)` `ON DELETE SET NULL` |
+| `asset_schema_name` | `VARCHAR(120)` | `NO` | — | Snapshot of schema name |
+| `asset_name` | `VARCHAR(120)` | `NO` | — | Snapshot of asset name |
+| `asset_type_snapshot` | `VARCHAR(20)` | `NO` | — | `CHECK (asset_type_snapshot IN ('TABLE', 'VIEW'))` |
+| `criticality_snapshot` | `VARCHAR(10)` | `NO` | — | `CHECK (criticality_snapshot IN ('LOW', 'MEDIUM', 'HIGH'))` |
+| `impact_type` | `VARCHAR(10)` | `NO` | — | `CHECK` (`DIRECT` requires `hop_distance = 1`; `INDIRECT` requires `hop_distance >= 2`) |
+| `hop_distance` | `INTEGER` | `NO` | — | Traversal depth from target asset (`>= 1`) |
+| `dependency_path` | `JSONB` | `NO` | `'[]'::jsonb` | Ordered path array (e.g., `["customers","orders","order_items"]`) |
+| `impact_reason` | `TEXT` | `NO` | — | Explanation of why the asset is impacted |
+| `created_at` | `TIMESTAMPTZ` | `NO` | `NOW()` | Creation timestamp |
+
+- **Unique Constraint**: `uq_impacted_assets_assessment_target` (`UNIQUE (assessment_id, asset_schema_name, asset_name)`)
+
+### 3.8 `public.audit_logs`
+
+**Purpose**: Immutable operational audit trail for source registrations, discovery runs, criticality changes, manual dependency edits, and simulations.
+
+| Column | Data Type | Nullable | Default | Constraints / Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| `log_id` | `INTEGER` | `NO` | Identity | `PRIMARY KEY` (`GENERATED ALWAYS AS IDENTITY`) |
+| `source_id` | `INTEGER` | `YES` | `NULL` | `FK` → `data_sources(source_id)` `ON DELETE SET NULL` |
+| `event_type` | `VARCHAR(50)` | `NO` | — | Event code (e.g., `DISCOVERY_COMPLETED`, `SIMULATION_EXECUTED`) |
+| `entity_type` | `VARCHAR(50)` | `NO` | — | Target entity type (e.g., `DATA_SOURCE`, `PROPOSED_CHANGE`) |
+| `entity_id` | `INTEGER` | `YES` | `NULL` | Optional affected record ID |
+| `actor` | `VARCHAR(100)` | `NO` | `'system'` | User or service name |
+| `action_summary` | `TEXT` | `NO` | — | Concise description of action |
+| `details` | `JSONB` | `NO` | `'{}'::jsonb` | Structured metadata (`CHECK` JSON object) |
+| `created_at` | `TIMESTAMPTZ` | `NO` | `NOW()` | Event timestamp |
+
+---
+
+## 4. `datatrace_db` Indexes
+
+| Index Name | Table | Columns / Expression | Purpose |
 | :--- | :--- | :--- | :--- |
-| `asset_id` | `SERIAL` | `PRIMARY KEY` | Stable surrogate identifier |
-| `schema_name` | `VARCHAR(100)` | `NOT NULL DEFAULT 'demo_company'` | Schema containing the object |
-| `asset_name` | `VARCHAR(150)` | `NOT NULL` | Table or view name |
-| `asset_type` | `VARCHAR(30)` | `NOT NULL`, `CHECK (asset_type IN ('TABLE', 'VIEW'))` | Object classification |
-| `is_active` | `BOOLEAN` | `NOT NULL DEFAULT TRUE` | `FALSE` if object was removed from target schema in a later sync |
-| `description` | `TEXT` | `NULL` | Optional PostgreSQL `obj_description` or user note |
-| `discovered_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT CURRENT_TIMESTAMP` | Initial discovery timestamp |
-| `updated_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT CURRENT_TIMESTAMP` | Last sync/update timestamp |
-
-- **Unique Constraints:** `CONSTRAINT uq_assets_schema_name UNIQUE (schema_name, asset_name)`
-- **Indexes:**
-  - `idx_assets_schema_type` on `(schema_name, asset_type)`
-  - `idx_assets_active` on `(is_active)`
-- **Relationships:** Referenced by `asset_columns`, `dependencies` (as `source_asset_id` and `target_asset_id`), `analysis_runs`, and `impact_results`.
+| `idx_data_assets_source_active` | `data_assets` | `(source_id, is_active)` | Fast listing of active discovered assets per source |
+| `idx_data_assets_criticality` | `data_assets` | `(criticality)` | Filtering assets by criticality |
+| `idx_asset_columns_asset_pos` | `asset_columns` | `(asset_id, ordinal_position)` | Ordered column display in asset details |
+| `idx_asset_columns_fk_lookup` | `asset_columns` | `(asset_id, is_foreign_key) WHERE is_foreign_key = TRUE` | Partial index for FK column inspection |
+| `idx_asset_dependencies_upstream` | `asset_dependencies` | `(source_id, upstream_asset_id) WHERE is_active = TRUE` | Downstream BFS/DFS impact traversal |
+| `idx_asset_dependencies_downstream` | `asset_dependencies` | `(source_id, downstream_asset_id) WHERE is_active = TRUE` | Upstream lineage lookup |
+| `idx_proposed_changes_source_created` | `proposed_changes` | `(source_id, created_at DESC)` | Simulation history feed per source |
+| `idx_proposed_changes_target_asset` | `proposed_changes` | `(target_asset_id)` | Simulations targeting a specific asset |
+| `idx_risk_assessments_level_assessed` | `risk_assessments` | `(risk_level, assessed_at DESC)` | Dashboard risk distribution and recent reports |
+| `idx_impacted_assets_assessment_type` | `impacted_assets` | `(assessment_id, impact_type, hop_distance)` | Grouping direct vs indirect impacts in reports |
+| `idx_impacted_assets_asset_id` | `impacted_assets` | `(asset_id)` | Finding simulations that impacted a given asset |
+| `idx_audit_logs_source_created` | `audit_logs` | `(source_id, created_at DESC)` | Source-scoped activity logs |
+| `idx_audit_logs_event_created` | `audit_logs` | `(event_type, created_at DESC)` | Event-type filtering |
 
 ---
 
-### 3.2 `datatrace.asset_columns`
+## 5. `ecommerce_db` Target Schema Specifications
 
-- **Purpose:** Stores column-level metadata for each asset in `datatrace.assets`, preserving `column_id` across syncs.
+Defined in [database/demo_company.sql](database/demo_company.sql) and seeded by [database/sample_data.sql](database/sample_data.sql).
 
-| Column | Data Type | Constraints & Defaults | Description |
+### 5.1 Tables Summary
+
+| Table | Primary Key | Foreign Keys | Key Unique / Check Constraints |
 | :--- | :--- | :--- | :--- |
-| `column_id` | `SERIAL` | `PRIMARY KEY` | Stable column identifier |
-| `asset_id` | `INTEGER` | `NOT NULL`, `REFERENCES datatrace.assets(asset_id) ON DELETE CASCADE` | Owning table/view |
-| `column_name` | `VARCHAR(150)` | `NOT NULL` | Column name |
-| `data_type` | `VARCHAR(100)` | `NOT NULL` | Formatted PostgreSQL type (e.g., `integer`, `varchar(150)`, `numeric(10,2)`) |
-| `is_nullable` | `BOOLEAN` | `NOT NULL DEFAULT TRUE` | `TRUE` if column allows `NULL` |
-| `is_primary_key` | `BOOLEAN` | `NOT NULL DEFAULT FALSE` | `TRUE` if part of the asset's primary key |
-| `is_foreign_key` | `BOOLEAN` | `NOT NULL DEFAULT FALSE` | `TRUE` if part of a foreign-key constraint |
-| `column_default` | `TEXT` | `NULL` | Column default expression from `information_schema` |
-| `ordinal_position` | `INTEGER` | `NOT NULL`, `CHECK (ordinal_position > 0)` | 1-based column position |
-| `is_active` | `BOOLEAN` | `NOT NULL DEFAULT TRUE` | `FALSE` if column was dropped in a later sync |
-| `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT CURRENT_TIMESTAMP` | Initial discovery timestamp |
-| `updated_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT CURRENT_TIMESTAMP` | Last sync/update timestamp |
+| `public.customers` | `customer_id` | None | `UNIQUE (customer_code)`, `UNIQUE (email)`, `account_status IN ('ACTIVE','INACTIVE','SUSPENDED')` |
+| `public.categories` | `category_id` | `parent_category_id` → `categories(category_id)` (`ON DELETE SET NULL`) | `UNIQUE (category_code)`, `UNIQUE (category_name)` |
+| `public.products` | `product_id` | `category_id` → `categories(category_id)` (`ON DELETE RESTRICT`) | `UNIQUE (sku)`, `unit_price > 0`, `stock_quantity >= 0` |
+| `public.orders` | `order_id` | `customer_id` → `customers(customer_id)` (`ON DELETE RESTRICT`) | `UNIQUE (order_number)`, `order_status` enum check, `total_amount = subtotal_amount + tax_amount + shipping_fee` |
+| `public.order_items` | `order_item_id` | `order_id` → `orders(order_id)` (`ON DELETE CASCADE`), `product_id` → `products(product_id)` (`ON DELETE RESTRICT`) | `UNIQUE (order_id, product_id)`, `quantity > 0`, `unit_price > 0`, `line_total = quantity * unit_price` |
+| `public.payments` | `payment_id` | `order_id` → `orders(order_id)` (`ON DELETE RESTRICT`) | `UNIQUE (payment_reference)`, `payment_method` check, `payment_status` check, `amount > 0` |
+| `public.shipments` | `shipment_id` | `order_id` → `orders(order_id)` (`ON DELETE RESTRICT`) | `UNIQUE (tracking_number)`, `shipment_status` check, `delivered_at >= shipped_at` |
 
-- **Unique Constraints:** `CONSTRAINT uq_asset_columns_asset_col UNIQUE (asset_id, column_name)`
-- **Indexes:**
-  - `idx_asset_columns_asset_id` on `(asset_id)`
-  - `idx_asset_columns_pk` on `(asset_id, is_primary_key)`
+### 5.2 Reporting View
 
----
+- **`public.order_fulfillment_summary`**: Joins `orders`, `customers`, `payments`, and `shipments` to demonstrate `VIEW` discovery and `pg_depend` view dependency edges.
 
-### 3.3 `datatrace.dependencies`
+### 5.3 Relationships & Cardinalities
 
-- **Purpose:** Stores directed lineage edges from upstream provider (`source_asset_id`) to downstream dependent (`target_asset_id`), explicitly distinguishing foreign-key relationships from view dependencies and tracking relevant column links.
-  - *Direction convention:*
-    - **Foreign key:** If `orders.customer_id` references `customers.customer_id`, then `source_asset_id = customers` (upstream referenced table) and `target_asset_id = orders` (downstream referencing table).
-    - **View dependency:** If `order_summary` selects from `orders`, then `source_asset_id = orders` (upstream source) and `target_asset_id = order_summary` (downstream view).
+- `customers` (1) → (0..N) `orders`
+- `categories` (0..1) → (0..N) `categories` (self-referencing parent/child hierarchy)
+- `categories` (1) → (0..N) `products`
+- `orders` (1) → (1..N) `order_items`
+- `products` (1) → (0..N) `order_items`
+- `orders` (1) → (0..N) `payments`
+- `orders` (1) → (0..N) `shipments`
+- `customers`, `orders`, `payments`, `shipments` → `order_fulfillment_summary` (`VIEW_REFERENCE`)
 
-| Column | Data Type | Constraints & Defaults | Description |
-| :--- | :--- | :--- | :--- |
-| `dependency_id` | `SERIAL` | `PRIMARY KEY` | Edge identifier |
-| `source_asset_id` | `INTEGER` | `NOT NULL`, `REFERENCES datatrace.assets(asset_id) ON DELETE CASCADE` | Upstream referenced table/view |
-| `target_asset_id` | `INTEGER` | `NOT NULL`, `REFERENCES datatrace.assets(asset_id) ON DELETE CASCADE` | Downstream dependent table/view |
-| `source_column_id` | `INTEGER` | `NULL`, `REFERENCES datatrace.asset_columns(column_id) ON DELETE CASCADE` | Upstream column (when applicable) |
-| `target_column_id` | `INTEGER` | `NULL`, `REFERENCES datatrace.asset_columns(column_id) ON DELETE CASCADE` | Downstream column (when applicable) |
-| `dependency_type` | `VARCHAR(30)` | `NOT NULL`, `CHECK (dependency_type IN ('FOREIGN_KEY', 'VIEW_DEPENDENCY'))` | Distinguishes FK constraints from view dependencies |
-| `constraint_name` | `VARCHAR(150)` | `NULL` | PostgreSQL FK constraint name (for `FOREIGN_KEY` edges) |
-| `confidence` | `VARCHAR(20)` | `NOT NULL DEFAULT 'CONFIRMED'`, `CHECK (confidence IN ('CONFIRMED', 'POTENTIAL'))` | Catalog-verified vs. inferred link |
-| `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT CURRENT_TIMESTAMP` | Edge creation timestamp |
+### 5.4 Multi-Level Lineage Chains Demonstrated
 
-- **Check Constraints:**
-  - `CONSTRAINT chk_dep_no_self_loop CHECK (source_asset_id <> target_asset_id)`
-- **Unique Constraints (PostgreSQL 15+ / 18):**
-  - `CONSTRAINT uq_dependencies_edge UNIQUE NULLS NOT DISTINCT (source_asset_id, target_asset_id, source_column_id, target_column_id, dependency_type)` — prevents duplicate edges even when column IDs are `NULL`.
-- **Indexes:**
-  - `idx_dependencies_source` on `(source_asset_id)`
-  - `idx_dependencies_target` on `(target_asset_id)`
-  - `idx_dependencies_type` on `(dependency_type)`
-  - `idx_dependencies_cols` on `(source_column_id, target_column_id)`
+- **Level 0 → Level 1 → Level 2**:
+  - `public.customers` → `public.orders` → `public.order_items`
+  - `public.customers` → `public.orders` → `public.payments`
+  - `public.customers` → `public.orders` → `public.shipments`
+  - `public.categories` → `public.products` → `public.order_items`
+- **View Fan-In**:
+  - `public.customers`, `public.orders`, `public.payments`, `public.shipments` → `public.order_fulfillment_summary`
+- **Self-Cycle**:
+  - `public.categories` → `public.categories` (`fk_categories_parent`)
+
+### 5.5 Target FK Supporting Indexes
+
+- `idx_categories_parent` on `categories(parent_category_id)`
+- `idx_products_category` on `products(category_id)`
+- `idx_orders_customer` on `orders(customer_id)`
+- `idx_order_items_order` on `order_items(order_id)`
+- `idx_order_items_product` on `order_items(product_id)`
+- `idx_payments_order` on `payments(order_id)`
+- `idx_shipments_order` on `shipments(order_id)`
 
 ---
 
-### 3.4 `datatrace.analysis_runs`
+## 6. Dependency Direction & Semantics
 
-- **Purpose:** Persists every simulated schema change analysis, including target metadata snapshots, heuristic risk score, risk level, impact counts, and summary.
+All lineage edges in `asset_dependencies` follow one consistent direction:
 
-| Column | Data Type | Constraints & Defaults | Description |
-| :--- | :--- | :--- | :--- |
-| `run_id` | `SERIAL` | `PRIMARY KEY` | Analysis run identifier |
-| `target_asset_id` | `INTEGER` | `NOT NULL`, `REFERENCES datatrace.assets(asset_id) ON DELETE RESTRICT` | Target asset analyzed |
-| `target_column_id` | `INTEGER` | `NULL`, `REFERENCES datatrace.asset_columns(column_id) ON DELETE SET NULL` | Target column (for column-level changes) |
-| `target_asset_name` | `VARCHAR(255)` | `NOT NULL` | Snapshot (`schema.asset`) preserved for historical reports |
-| `target_column_name` | `VARCHAR(150)` | `NULL` | Snapshot of column name |
-| `change_type` | `VARCHAR(30)` | `NOT NULL`, `CHECK (change_type IN ('ADD_COLUMN', 'DROP_COLUMN', 'RENAME_COLUMN', 'CHANGE_COLUMN_TYPE', 'DROP_TABLE', 'RENAME_TABLE'))` | Simulated schema change operation |
-| `proposed_details` | `JSONB` | `NULL` | Proposed parameters (e.g., `{"new_name": "...", "new_data_type": "..."}`) |
-| `risk_score` | `INTEGER` | `NOT NULL`, `CHECK (risk_score BETWEEN 0 AND 100)` | Deterministic heuristic score (0–100) |
-| `risk_level` | `VARCHAR(10)` | `NOT NULL`, `CHECK (risk_level IN ('LOW', 'MEDIUM', 'HIGH'))` | Heuristic risk tier |
-| `direct_impact_count` | `INTEGER` | `NOT NULL DEFAULT 0`, `CHECK (direct_impact_count >= 0)` | Count of unique direct impacted assets |
-| `indirect_impact_count` | `INTEGER` | `NOT NULL DEFAULT 0`, `CHECK (indirect_impact_count >= 0)` | Count of unique indirect impacted assets |
-| `total_impact_count` | `INTEGER` | `NOT NULL DEFAULT 0`, `CHECK (total_impact_count >= 0)` | `direct_impact_count + indirect_impact_count` |
-| `summary` | `TEXT` | `NOT NULL` | Human-readable analysis summary |
-| `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT CURRENT_TIMESTAMP` | Execution timestamp |
+$$\text{upstream\_asset (Referenced / Parent)} \longrightarrow \text{downstream\_asset (Referencing / Dependent)}$$
 
-- **Check Constraints:**
-  - `CONSTRAINT chk_analysis_total_count CHECK (total_impact_count = direct_impact_count + indirect_impact_count)`
-- **Indexes:**
-  - `idx_analysis_runs_target_asset` on `(target_asset_id)`
-  - `idx_analysis_runs_risk_level` on `(risk_level)`
-  - `idx_analysis_runs_created_at` on `(created_at DESC)`
+For example, because `orders.customer_id` references `customers.customer_id`:
+- `upstream_asset_id` = `public.customers`
+- `downstream_asset_id` = `public.orders`
+- If `customers.customer_id` is altered or dropped, `orders` is directly impacted (Hop 1), and `order_items`, `payments`, `shipments`, and `order_fulfillment_summary` are indirectly impacted (Hop 2).
+
+### Important Caveats for Viva Explanation
+
+1. **Structural vs. Runtime Lineage**: Foreign key edges represent **structural schema dependencies** enforced by database constraints, not verified runtime ETL or application data flows.
+2. **View Dependencies**: `pg_depend` + `pg_rewrite` (Query 8 in [database/discovery_queries.sql](database/discovery_queries.sql)) accurately captures static SQL references inside views, but does not discover dynamic SQL inside stored procedures or application code. Manual dependencies (`dependency_type = 'MANUAL'`) cover those non-FK relationships.
 
 ---
 
-### 3.5 `datatrace.impact_results`
+## 7. Security & Database Permissions
 
-- **Purpose:** Stores each unique direct or indirect impacted asset found during an `analysis_runs` simulation, distinguishing confirmed dependency failures from potential impacts.
+Defined in [database/roles.sql](database/roles.sql):
 
-| Column | Data Type | Constraints & Defaults | Description |
-| :--- | :--- | :--- | :--- |
-| `impact_id` | `SERIAL` | `PRIMARY KEY` | Impact row identifier |
-| `run_id` | `INTEGER` | `NOT NULL`, `REFERENCES datatrace.analysis_runs(run_id) ON DELETE CASCADE` | Parent analysis run |
-| `impacted_asset_id` | `INTEGER` | `NOT NULL`, `REFERENCES datatrace.assets(asset_id) ON DELETE RESTRICT` | Downstream affected asset |
-| `impacted_asset_name` | `VARCHAR(255)` | `NOT NULL` | Snapshot (`schema.asset`) |
-| `impacted_asset_type` | `VARCHAR(30)` | `NOT NULL`, `CHECK (impacted_asset_type IN ('TABLE', 'VIEW'))` | Snapshot of impacted asset type |
-| `impact_scope` | `VARCHAR(15)` | `NOT NULL`, `CHECK (impact_scope IN ('DIRECT', 'INDIRECT'))` | `DIRECT` (`hop_depth = 1`) or `INDIRECT` (`hop_depth > 1`) |
-| `hop_depth` | `INTEGER` | `NOT NULL`, `CHECK (hop_depth >= 1)` | Shortest traversal distance from target asset |
-| `dependency_type` | `VARCHAR(30)` | `NOT NULL`, `CHECK (dependency_type IN ('FOREIGN_KEY', 'VIEW_DEPENDENCY'))` | Primary dependency mechanism along shortest path |
-| `impact_status` | `VARCHAR(25)` | `NOT NULL`, `CHECK (impact_status IN ('CONFIRMED_FAILURE', 'POTENTIAL_IMPACT'))` | Confirmed catalog breakage vs. potential downstream impact |
-| `dependency_path` | `TEXT` | `NOT NULL` | Readable lineage path (e.g., `demo_company.customers -> demo_company.orders -> demo_company.order_summary`) |
-| `reason` | `TEXT` | `NOT NULL` | Explanation of why this asset is impacted |
-| `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT CURRENT_TIMESTAMP` | Creation timestamp |
-
-- **Unique Constraints:** `CONSTRAINT uq_impact_results_run_asset UNIQUE (run_id, impacted_asset_id)` — enforces deduplication so each impacted asset appears at most once per run (keeping minimum `hop_depth`).
-- **Check Constraints:**
-  - `CONSTRAINT chk_impact_scope_depth CHECK ((impact_scope = 'DIRECT' AND hop_depth = 1) OR (impact_scope = 'INDIRECT' AND hop_depth > 1))`
-- **Indexes:**
-  - `idx_impact_results_run_id` on `(run_id)`
-  - `idx_impact_results_asset_id` on `(impacted_asset_id)`
-  - `idx_impact_results_scope` on `(run_id, impact_scope)`
+- **Role Isolation**:
+  - `datatrace_app`: `LOGIN`, `NOSUPERUSER`, `NOCREATEDB`, `NOCREATEROLE`, `NOREPLICATION`, `NOINHERIT`. Granted `CONNECT` on `datatrace_db`, `USAGE` on `public`, `SELECT/INSERT/UPDATE/DELETE` on 7 core tables, **append-only `SELECT/INSERT` on `audit_logs`** (`UPDATE`, `DELETE`, `TRUNCATE` explicitly revoked), and `USAGE/SELECT` on identity sequences. Denied access to `ecommerce_db`.
+  - `datatrace_reader`: `LOGIN`, `NOSUPERUSER`, `NOCREATEDB`, `NOCREATEROLE`, `NOREPLICATION`, `NOINHERIT`. Granted `CONNECT` on `ecommerce_db`, `USAGE` on `public`, and `SELECT` on all tables/views. Explicitly denied `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE`, `CREATE`, `ALTER`, `DROP`, and access to `datatrace_db`.
+- **`PUBLIC` Hardening**: `REVOKE ALL ON DATABASE ... FROM PUBLIC` and `REVOKE ALL ON SCHEMA public FROM PUBLIC` are applied in both databases.
+- **Non-Ownership**: Database and table objects remain owned by the PostgreSQL admin/setup user, never by `datatrace_app` or `datatrace_reader`.
+- **Credential Allowlist & Secret Handling**:
+  - `data_sources.credential_env_key` must be resolved **only** against an explicit backend allowlist of approved target database password environment variable names (for example, `new Set(['TARGET_DB_PASSWORD'])`), **never** via arbitrary `process.env[source.credential_env_key]` lookup.
+  - Password values, raw connection strings containing passwords, and internal environment variable values must never be included in API responses, error payloads, `audit_logs.details`, or application logs.
 
 ---
 
-## 4. Proposed Schema 2: `demo_company` (Target Business Database)
+## 8. Risk Scoring Algorithm & Simulation Storage Design
 
-### 4.1 Business Tables
+### 8.1 Heuristic Risk Scoring Algorithm
 
-1. **`demo_company.customers`**
-   - `customer_id` `SERIAL PRIMARY KEY`
-   - `full_name` `VARCHAR(120) NOT NULL`
-   - `email` `VARCHAR(150) NOT NULL UNIQUE`
-   - `phone` `VARCHAR(30)`
-   - `city` `VARCHAR(80) NOT NULL`
-   - `status` `VARCHAR(20) NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'INACTIVE'))`
-   - `created_at` `TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP`
-2. **`demo_company.products`**
-   - `product_id` `SERIAL PRIMARY KEY`
-   - `sku` `VARCHAR(50) NOT NULL UNIQUE`
-   - `product_name` `VARCHAR(150) NOT NULL`
-   - `category` `VARCHAR(80) NOT NULL`
-   - `unit_price` `NUMERIC(10,2) NOT NULL CHECK (unit_price >= 0)`
-   - `stock_quantity` `INTEGER NOT NULL DEFAULT 0 CHECK (stock_quantity >= 0)`
-   - `is_active` `BOOLEAN NOT NULL DEFAULT TRUE`
-   - `created_at` `TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP`
-3. **`demo_company.orders`**
-   - `order_id` `SERIAL PRIMARY KEY`
-   - `customer_id` `INTEGER NOT NULL REFERENCES demo_company.customers(customer_id) ON DELETE RESTRICT`
-   - `order_date` `TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP`
-   - `order_status` `VARCHAR(20) NOT NULL DEFAULT 'PENDING' CHECK (order_status IN ('PENDING', 'CONFIRMED', 'SHIPPED', 'DELIVERED', 'CANCELLED'))`
-   - `total_amount` `NUMERIC(12,2) NOT NULL DEFAULT 0 CHECK (total_amount >= 0)`
-   - Indexes: `idx_demo_orders_customer_id` on `(customer_id)`, `idx_demo_orders_status` on `(order_status)`
-4. **`demo_company.order_items`**
-   - `order_item_id` `SERIAL PRIMARY KEY`
-   - `order_id` `INTEGER NOT NULL REFERENCES demo_company.orders(order_id) ON DELETE CASCADE`
-   - `product_id` `INTEGER NOT NULL REFERENCES demo_company.products(product_id) ON DELETE RESTRICT`
-   - `quantity` `INTEGER NOT NULL CHECK (quantity > 0)`
-   - `unit_price` `NUMERIC(10,2) NOT NULL CHECK (unit_price >= 0)`
-   - Unique: `uq_demo_order_items_order_product UNIQUE (order_id, product_id)`
-   - Indexes: `idx_demo_order_items_order_id` on `(order_id)`, `idx_demo_order_items_product_id` on `(product_id)`
-5. **`demo_company.payments`**
-   - `payment_id` `SERIAL PRIMARY KEY`
-   - `order_id` `INTEGER NOT NULL REFERENCES demo_company.orders(order_id) ON DELETE RESTRICT`
-   - `payment_date` `TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP`
-   - `payment_method` `VARCHAR(30) NOT NULL CHECK (payment_method IN ('CARD', 'UPI', 'BANK_TRANSFER', 'CASH'))`
-   - `amount` `NUMERIC(12,2) NOT NULL CHECK (amount > 0)`
-   - `payment_status` `VARCHAR(20) NOT NULL DEFAULT 'PAID' CHECK (payment_status IN ('PENDING', 'PAID', 'FAILED', 'REFUNDED'))`
-   - Index: `idx_demo_payments_order_id` on `(order_id)`
+Impact analysis and risk scoring are deterministic, explainable, and computed without external AI/ML services:
 
-### 4.2 Dependent Views (Multi-Level Lineage)
+1. **Dependency Traversal (Cycle-Safe BFS)**:
+   - Starting from the changed asset (`target_asset_id`), perform **Breadth-First Search (BFS)** along active `asset_dependencies` (`is_active = TRUE`) in the `upstream_asset_id → downstream_asset_id` direction.
+   - Track a `visited` set of `asset_id`s so cycles (including `categories → categories`) terminate cleanly.
+   - Record each **distinct** downstream impacted asset **once** at its **shortest dependency depth** (`hop_distance >= 1`):
+     - `DIRECT`: `hop_distance = 1`
+     - `INDIRECT`: `hop_distance >= 2`
+   - **Exclude the changed asset itself** from downstream impact counts (`direct_impact_count`, `indirect_impact_count`, `total_impact_count`), even if a cyclic edge loops back to it.
 
-1. **`demo_company.order_summary` (`VIEW`):**
-   - Joins `demo_company.orders`, `demo_company.customers`, `demo_company.order_items`, and `demo_company.payments` to expose `order_id`, `order_date`, `order_status`, `customer_id`, `customer_name`, `customer_city`, `item_count`, `computed_subtotal`, and `payment_status`.
-   - **Direct dependencies (`hop_depth = 1`):** `orders`, `customers`, `order_items`, `payments`.
-2. **`demo_company.sales_report` (`VIEW`):**
-   - Queries **`demo_company.order_summary`** (view-on-view dependency) aggregated by `customer_city` and `DATE_TRUNC('month', order_date)` to compute `total_orders`, `paid_orders`, and `total_revenue`.
-   - **Multi-level impact example:** A breaking change to `demo_company.products` or `demo_company.payments` directly impacts `order_items`/`order_summary` (`hop_depth = 1`) and indirectly impacts `demo_company.sales_report` (`hop_depth = 2`).
+2. **Scoring Constants**:
+
+| Input | Value / Mapping |
+| :--- | :--- |
+| `DELETE_COLUMN` severity | `100` |
+| `MODIFY_TYPE` severity | `80` |
+| `RENAME_COLUMN` severity | `60` |
+| `ADD_COLUMN` severity | `10` (for a simple nullable addition) |
+| `LOW` asset criticality | `25` |
+| `MEDIUM` asset criticality | `60` |
+| `HIGH` asset criticality | `100` |
+
+3. **Formula & Risk Level Thresholds**:
+
+$$\text{risk\_score} = \text{ROUND}\Big(0.40 \times \text{severity} + 0.35 \times \max_{\text{asset} \in \{\text{changed}\} \cup \text{impacted}} \text{criticality\_score}(\text{asset}) + 0.25 \times \min\big(20 \times \text{distinct\_downstream\_count},\ 100\big)\Big)$$
+
+- **Risk Level Mapping**:
+  - `HIGH`: `risk_score >= 70`
+  - `MEDIUM`: `risk_score >= 40` and `< 70`
+  - `LOW`: `risk_score < 40`
+
+### 8.2 Simulation History & Metadata Refresh Design
+
+When the backend re-runs schema discovery on a data source:
+
+1. **Discovered Assets & Columns**: Upsert `(source_id, schema_name, asset_name)` in `data_assets` (setting `is_active = TRUE`, `deactivated_at = NULL`, `last_seen_at = NOW()`). Any previously active asset or column not returned by the new discovery scan is updated to `is_active = FALSE, deactivated_at = NOW()` rather than deleted.
+2. **Manual Dependencies Protected**: During metadata refresh, deactivate missing edges **only** where `dependency_type IN ('FOREIGN_KEY', 'VIEW_REFERENCE')`. Rows with `dependency_type = 'MANUAL'` must **never** be deactivated by automated discovery refresh.
+3. **Renamed or Deleted Source Assets**:
+   - If a table is **deleted** in `ecommerce_db`, its `data_assets` row becomes `is_active = FALSE`. Existing `proposed_changes` and `impacted_assets` retain `target_schema_name`, `target_asset_name`, `asset_schema_name`, `asset_name`, and `criticality_snapshot`.
+   - If a table is **renamed** in `ecommerce_db`, discovery marks the old name `is_active = FALSE` and inserts the new name as a new active asset, preserving historical simulations under the asset name active when each simulation ran.
+   - Even if an asset row is manually purged later, `ON DELETE SET NULL` plus snapshot columns keep `risk_assessments` and `impacted_assets` reports readable.
 
 ---
 
-## 5. Additional Database Requirements
+## 9. Backend Integration Reference (`node-postgres` / `pg`)
 
-### Part A — Essential MVP Requirements
+> **Team Coordination Note**: [API_CONTRACT.md](API_CONTRACT.md) and [backend/.env.example](backend/.env.example) are currently placeholder files in the repository. Confirm endpoint payload shapes and `.env.example` contents with your backend teammate before finalizing backend routes.
 
-1. **Sample Data (`database/sample_data.sql`):**
-   - Seed realistic records into `demo_company` (e.g., 5–10 customers, 8–12 products, 8–12 orders, 15–20 order items, 8–12 payments) so views and analytics return meaningful data.
-2. **Schema Discovery (`database/discovery_queries.sql`):**
-   - Must query `information_schema` and `pg_catalog` for a target schema (`$1`, default `'demo_company'`):
-     - **Tables & Views:** `information_schema.tables` (filtering `table_type IN ('BASE TABLE', 'VIEW')`).
-     - **Columns & Types:** `information_schema.columns` (`column_name`, `data_type`, `is_nullable`, `column_default`, `ordinal_position`).
-     - **Primary Keys & Foreign Keys:** `information_schema.table_constraints`, `information_schema.key_column_usage`, and `information_schema.constraint_column_usage` (or `pg_catalog.pg_constraint` + `pg_attribute`) to identify PK columns and FK `source -> target` column mappings.
-     - **View Dependencies:** `pg_catalog.pg_depend` + `pg_catalog.pg_rewrite` + `pg_catalog.pg_class` + `pg_catalog.pg_namespace` (for reliable table/view-to-view edges) supplemented by `information_schema.view_column_usage` for column-level view references.
-3. **Recursive CTE Queries (Lineage & Impact Traversal):**
-   - Must use `WITH RECURSIVE` over `datatrace.dependencies`:
-     - Track `visited_path INTEGER[]` (cycle prevention: `WHERE NOT (d.target_asset_id = ANY(t.visited_path))`).
-     - Track `hop_depth` starting at `1`, with a safety cap (e.g., `hop_depth < 10`).
-     - Deduplicate multiple paths to the same downstream asset using `MIN(hop_depth)` (or `DISTINCT ON (impacted_asset_id) ... ORDER BY impacted_asset_id, hop_depth ASC`) so an asset reachable at both depth 1 and depth 2 is classified once as `DIRECT` (`hop_depth = 1`).
-4. **Dashboard Views (`database/views.sql`):**
-   - `datatrace.v_asset_overview`: Joins `assets`, `asset_columns`, and dependency counts (`upstream_count`, `downstream_count`).
-   - `datatrace.v_dashboard_summary`: Aggregates total active assets, tables vs. views count, FK vs. view dependency counts, total analysis runs, and `LOW`/`MEDIUM`/`HIGH` risk breakdown.
-5. **SQL Execution Order (`database/README.md`):**
-   - Document clean build order:
-     1. `schema.sql` (`datatrace` schema, tables, constraints, indexes)
-     2. `demo_company.sql` (`demo_company` schema, tables, constraints, indexes, views)
-     3. `functions.sql` (stored & trigger functions)
-     4. `triggers.sql` (triggers on `datatrace` tables)
-     5. `views.sql` (`datatrace` reporting/dashboard views)
-     6. `sample_data.sql` (`demo_company` seed data)
-     7. `roles.sql` (optional role grants after objects exist)
-   - On-demand reference scripts (not run during schema init): `discovery_queries.sql`, `joins.sql`, `transactions.sql`.
+### 9.1 Required Environment Variables
 
-### Part B — Optional / DBMS Demonstration Enhancements (Non-Blocking for MVP)
+| Variable | Target | Example / Value |
+| :--- | :--- | :--- |
+| `APP_DB_HOST` | `datatrace_db` | `localhost` |
+| `APP_DB_PORT` | `datatrace_db` | `5432` |
+| `APP_DB_NAME` | `datatrace_db` | `datatrace_db` |
+| `APP_DB_USER` | `datatrace_db` | `datatrace_app` |
+| `APP_DB_PASSWORD` | `datatrace_db` | *(local secret, never committed)* |
+| `TARGET_DB_HOST` | `ecommerce_db` | `localhost` |
+| `TARGET_DB_PORT` | `ecommerce_db` | `5432` |
+| `TARGET_DB_NAME` | `ecommerce_db` | `ecommerce_db` |
+| `TARGET_DB_USER` | `ecommerce_db` | `datatrace_reader` |
+| `TARGET_DB_PASSWORD` | `ecommerce_db` | *(local secret, never committed)* |
 
-1. **Joins & Aggregation Queries (`database/joins.sql`):**
-   - Reference queries using `INNER JOIN`, `LEFT JOIN`, subqueries, `GROUP BY`, and `HAVING` (e.g., finding high-fanout assets with `HAVING COUNT(d.target_asset_id) >= 2`).
-2. **SQL Functions (`database/functions.sql`):**
-   - `datatrace.fn_classify_risk(score INTEGER) RETURNS VARCHAR`: maps `0–29` -> `'LOW'`, `30–59` -> `'MEDIUM'`, `60–100` -> `'HIGH'`.
-   - `datatrace.fn_touch_updated_at() RETURNS TRIGGER`: sets `NEW.updated_at = CURRENT_TIMESTAMP`.
-3. **Triggers (`database/triggers.sql`):**
-   - `BEFORE UPDATE` triggers on `datatrace.assets` and `datatrace.asset_columns` invoking `datatrace.fn_touch_updated_at()`.
-4. **Transactions (`database/transactions.sql`):**
-   - Educational script demonstrating `BEGIN`, `SAVEPOINT`, `ROLLBACK TO SAVEPOINT`, `COMMIT`, and `ROLLBACK` (e.g., simulated metadata sync or analysis rollback).
-5. **Roles & Permissions (`database/roles.sql`):**
-   - Least-privilege role examples (e.g., read-only metadata viewer vs. app read/write role). Keep `GRANT` statements after object creation so script execution does not fail on missing objects.
+### 9.2 Enumerated Values & Quick Reference
+
+- **Supported `proposed_changes.change_type`**: `ADD_COLUMN`, `DELETE_COLUMN`, `RENAME_COLUMN`, `MODIFY_TYPE`
+- **Supported `risk_assessments.risk_level`**: `LOW`, `MEDIUM`, `HIGH`
+- **Supported `data_assets.asset_type`**: `TABLE`, `VIEW`
+- **Supported `data_assets.criticality`**: `LOW`, `MEDIUM`, `HIGH`
+- **Supported `asset_dependencies.dependency_type`**: `FOREIGN_KEY`, `VIEW_REFERENCE`, `MANUAL`
+
+### 9.3 Expected JSONB Formats
+
+1. **`asset_dependencies.column_mappings`** (`JSONB` array):
+```json
+[
+  {
+    "upstream_column": "customer_id",
+    "downstream_column": "customer_id",
+    "position": 1
+  }
+]
+```
+
+2. **`proposed_changes.change_details`** (`JSONB` object):
+- For `ADD_COLUMN` (`target_column_id` must be `NULL`):
+```json
+{
+  "data_type": "varchar(100)",
+  "is_nullable": true,
+  "default_value": null
+}
+```
+- For `DELETE_COLUMN`:
+```json
+{
+  "previous_data_type": "varchar(25)",
+  "is_nullable": true
+}
+```
+- For `RENAME_COLUMN`:
+```json
+{
+  "new_column_name": "customer_email"
+}
+```
+- For `MODIFY_TYPE`:
+```json
+{
+  "old_data_type": "numeric(10,2)",
+  "new_data_type": "numeric(12,2)"
+}
+```
+
+3. **`risk_assessments.score_breakdown`** (`JSONB` object):
+```json
+{
+  "severity": 100,
+  "severity_weight": 0.4,
+  "max_criticality": "HIGH",
+  "max_criticality_score": 100,
+  "criticality_weight": 0.35,
+  "distinct_downstream_count": 4,
+  "impact_breadth_score": 80,
+  "breadth_weight": 0.25,
+  "final_score": 95
+}
+```
+
+4. **`risk_assessments.recommendations`** (`JSONB` array):
+```json
+[
+  "Remove or update dependent foreign keys before deleting this column.",
+  "Update downstream view public.order_fulfillment_summary before applying changes.",
+  "Schedule a maintenance window and verify staging backups first."
+]
+```
+
+5. **`impacted_assets.dependency_path`** (`JSONB` array):
+```json
+[
+  "public.customers",
+  "public.orders",
+  "public.order_items"
+]
+```
+
+6. **`audit_logs.details`** (`JSONB` object — must never contain secrets):
+```json
+{
+  "assets_discovered": 8,
+  "dependencies_discovered": 11,
+  "duration_ms": 42
+}
+```
+
+### 9.4 Connection Pools, Transactions & Query Rules
+
+1. **Two Connection Pools**:
+   - `appPool` connects to `datatrace_db` using `APP_DB_*` (`datatrace_app`).
+   - `targetPool` connects to `ecommerce_db` (or the registered source) using `db_username` and an **allowlist-validated** password lookup for `credential_env_key`.
+2. **Parameterized Discovery Queries**: Always pass schema/table filters using `$1`, `$2` bind parameters (see Query 9 in [database/discovery_queries.sql](database/discovery_queries.sql)).
+3. **Transactions**:
+   - Wrap metadata discovery sync (`data_assets`, `asset_columns`, `asset_dependencies`, `audit_logs`) inside `BEGIN ... COMMIT` on `appPool`.
+   - Wrap simulation persistence (`proposed_changes`, `risk_assessments`, `impacted_assets`, `audit_logs`) inside `BEGIN ... COMMIT` on `appPool`.
+4. **Cycle-Safe BFS Traversal**: Maintain a `visited` set of `asset_id`s in `impactAnalyzer.js` and exclude the starting asset from downstream counts.
+5. **No Business Data Queries**: Backend discovery code must only execute queries against `pg_catalog` and `information_schema` on `targetPool`.
+
+---
+
+## 10. SQL Execution Order
+
+Execute scripts in this exact order as PostgreSQL admin (except Step 6 verification, which can also run as `datatrace_reader`):
+
+1. Ensure both empty databases exist (`datatrace_db` and `ecommerce_db`).
+2. Run [database/schema.sql](database/schema.sql) on `datatrace_db`.
+3. Run [database/demo_company.sql](database/demo_company.sql) on `ecommerce_db`.
+4. Run [database/sample_data.sql](database/sample_data.sql) on `ecommerce_db`.
+5. Run [database/roles.sql](database/roles.sql) section by section:
+   - Section 1 on `postgres` (then set local passwords via `ALTER ROLE`).
+   - Section 2 on `datatrace_db`.
+   - Section 3 on `ecommerce_db`.
+   - Section 4 verification queries in their respective databases.
+6. Run [database/discovery_queries.sql](database/discovery_queries.sql) on `ecommerce_db` (connected as `datatrace_reader` or admin) to verify metadata discovery.
