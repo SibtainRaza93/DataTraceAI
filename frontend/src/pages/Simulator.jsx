@@ -1,8 +1,7 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { getAssets, getAssetColumns, analyzeImpact } from '../services/api';
-
-// ─── Helpers & Styling ────────────────────────────────────────────────────────
+import { exportReportToPdf } from '../utils/pdfExport';
 
 const COMMON_POSTGRES_TYPES = [
   'integer',
@@ -24,56 +23,53 @@ const COMMON_POSTGRES_TYPES = [
 function getRiskPalette(level) {
   switch ((level || '').toUpperCase()) {
     case 'HIGH':
+    case 'CRITICAL':
       return {
-        text: 'text-error',
-        bg: 'bg-error-container text-on-error-container',
-        border: 'border-error/30',
-        stroke: '#ba1a1a',
-        badge: 'bg-error text-on-error',
+        text: 'text-rose-700',
+        bg: 'bg-rose-50 text-rose-700',
+        border: 'border-rose-200',
+        stroke: '#e11d48',
+        badge: 'bg-rose-600 text-white',
       };
     case 'MEDIUM':
       return {
-        text: 'text-amber-700 dark:text-amber-400',
-        bg: 'bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-200',
-        border: 'border-amber-300',
+        text: 'text-amber-700',
+        bg: 'bg-amber-50 text-amber-700',
+        border: 'border-amber-200',
         stroke: '#d97706',
         badge: 'bg-amber-500 text-white',
       };
     case 'LOW':
     default:
       return {
-        text: 'text-secondary',
-        bg: 'bg-secondary/15 text-secondary',
-        border: 'border-secondary/30',
-        stroke: '#006b5f',
-        badge: 'bg-secondary text-on-secondary',
+        text: 'text-emerald-700',
+        bg: 'bg-emerald-50 text-emerald-700',
+        border: 'border-emerald-200',
+        stroke: '#16a34a',
+        badge: 'bg-emerald-600 text-white',
       };
   }
 }
 
-// Semicircular SVG Risk Gauge
 function RiskGauge({ score = 0, level = 'LOW' }) {
   const palette = getRiskPalette(level);
   const clampedScore = Math.max(0, Math.min(100, Number(score) || 0));
 
-  // Gauge dimensions
   const radius = 64;
   const strokeWidth = 10;
-  const circumference = Math.PI * radius; // half circle arc length
+  const circumference = Math.PI * radius;
   const progress = (clampedScore / 100) * circumference;
 
   return (
     <div className="flex flex-col items-center justify-center relative">
-      <svg width="160" height="95" viewBox="0 0 160 95" className="overflow-visible">
-        {/* Background track arc */}
+      <svg width="150" height="90" viewBox="0 0 160 95" className="overflow-visible">
         <path
           d="M 16 85 A 64 64 0 0 1 144 85"
           fill="none"
-          stroke="#e5eeff"
+          stroke="#f1f5f9"
           strokeWidth={strokeWidth}
           strokeLinecap="round"
         />
-        {/* Progress active arc */}
         <path
           d="M 16 85 A 64 64 0 0 1 144 85"
           fill="none"
@@ -85,18 +81,16 @@ function RiskGauge({ score = 0, level = 'LOW' }) {
           className="transition-all duration-700 ease-out"
         />
       </svg>
-      {/* Center text score */}
-      <div className="absolute top-[32px] flex flex-col items-center">
-        <span className={`font-headline-xl text-headline-xl font-bold leading-none ${palette.text}`}>
+      <div className="absolute top-[30px] flex flex-col items-center">
+        <span className={`text-2xl font-bold font-mono leading-none ${palette.text}`}>
           {clampedScore}
         </span>
-        <span className="text-[11px] font-semibold text-tertiary uppercase tracking-wider mt-0.5">
-          Out of 100
+        <span className="text-[10px] font-mono font-medium text-slate-400 uppercase tracking-wider mt-0.5">
+          Score / 100
         </span>
       </div>
-      {/* Risk Level Badge */}
       <div className="mt-1">
-        <span className={`px-2.5 py-0.5 rounded-full font-code-sm text-code-sm font-bold uppercase tracking-wider ${palette.badge}`}>
+        <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold uppercase tracking-wider ${palette.badge}`}>
           {level} Risk
         </span>
       </div>
@@ -104,35 +98,30 @@ function RiskGauge({ score = 0, level = 'LOW' }) {
   );
 }
 
-// ─── Main Component ───────────────────────────────────────────────────────────
-
 export default function Simulator() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
 
-  // Assets and columns metadata
   const [assets, setAssets]               = useState([]);
   const [assetsLoading, setAssetsLoading] = useState(true);
+
+  const [targetAssetId, setTargetAssetId] = useState('');
+  const [changeType, setChangeType]       = useState('DELETE_COLUMN');
+  const [targetColumnId, setTargetColumnId] = useState('');
+  const [newColumnName, setNewColumnName] = useState('');
+  const [newDataType, setNewDataType]     = useState('character varying(100)');
+  const [isNullable, setIsNullable]       = useState(true);
+  const [defaultValue, setDefaultValue]   = useState('');
+  const [rationale, setRationale]         = useState('');
+
   const [columns, setColumns]             = useState([]);
   const [columnsLoading, setColumnsLoading] = useState(false);
 
-  // Form State
-  const [targetAssetId, setTargetAssetId]       = useState('');
-  const [changeType, setChangeType]             = useState('DELETE_COLUMN'); // 'ADD_COLUMN' | 'DELETE_COLUMN' | 'RENAME_COLUMN' | 'MODIFY_TYPE'
-  const [targetColumnId, setTargetColumnId]     = useState('');
-  const [newColumnName, setNewColumnName]       = useState('');
-  const [newDataType, setNewDataType]           = useState('varchar(100)');
-  const [isNullable, setIsNullable]             = useState(true);
-  const [defaultValue, setDefaultValue]         = useState('');
-  const [rationale, setRationale]               = useState('');
-
-  // Simulation execution & result
-  const [formError, setFormError]               = useState(null);
-  const [simulating, setSimulating]             = useState(false);
+  const [simulating, setSimulating]       = useState(false);
   const [simulationResult, setSimulationResult] = useState(null);
-  const [expandedPathIdx, setExpandedPathIdx]   = useState(null);
+  const [formError, setFormError]         = useState(null);
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
 
-  // ── 1. Fetch Discovered Assets List ──────────────────────────────────────────
   useEffect(() => {
     setAssetsLoading(true);
     getAssets()
@@ -140,21 +129,14 @@ export default function Simulator() {
         const list = data?.assets || [];
         setAssets(list);
 
-        // Pre-select asset from query param or first table
-        const paramId = searchParams.get('assetId') || searchParams.get('id');
-        const paramName = searchParams.get('asset');
+        const urlAssetId = searchParams.get('assetId') || searchParams.get('id');
+        const matched = list.find(
+          (a) => String(a.asset_id) === urlAssetId && a.asset_type === 'TABLE'
+        );
 
-        let matched = null;
-        if (paramId) {
-          matched = list.find((a) => String(a.asset_id) === String(paramId));
-        } else if (paramName) {
-          matched = list.find((a) => a.asset_name.toLowerCase() === paramName.toLowerCase());
-        }
-
-        if (matched && matched.asset_type === 'TABLE') {
+        if (matched) {
           setTargetAssetId(String(matched.asset_id));
         } else {
-          // Default to first table asset
           const firstTable = list.find((a) => a.asset_type === 'TABLE');
           if (firstTable) {
             setTargetAssetId(String(firstTable.asset_id));
@@ -162,12 +144,13 @@ export default function Simulator() {
         }
       })
       .catch((err) => {
-        setFormError(err.message || 'Failed to load assets for simulation.');
+        setFormError(err.message || 'Failed to load assets.');
       })
-      .finally(() => setAssetsLoading(false));
+      .finally(() => {
+        setAssetsLoading(false);
+      });
   }, [searchParams]);
 
-  // ── 2. Fetch Columns when targetAssetId changes ──────────────────────────────
   useEffect(() => {
     if (!targetAssetId) {
       setColumns([]);
@@ -176,33 +159,44 @@ export default function Simulator() {
     }
 
     setColumnsLoading(true);
-    setTargetColumnId(''); // clear stale column
-
     getAssetColumns(targetAssetId)
       .then((data) => {
-        const colList = data?.columns || [];
-        setColumns(colList);
+        const cols = data?.columns || [];
+        setColumns(cols);
 
-        // Auto-select first column if available
-        if (colList.length > 0) {
-          setTargetColumnId(String(colList[0].column_id));
+        const urlColName = searchParams.get('column');
+        if (urlColName) {
+          const matchingCol = cols.find(
+            (c) => c.column_name.toLowerCase() === urlColName.toLowerCase()
+          );
+          if (matchingCol) {
+            setTargetColumnId(String(matchingCol.column_id));
+            return;
+          }
+        }
+
+        if (cols.length > 0) {
+          setTargetColumnId(String(cols[0].column_id));
+        } else {
+          setTargetColumnId('');
         }
       })
       .catch(() => {
         setColumns([]);
+        setTargetColumnId('');
       })
-      .finally(() => setColumnsLoading(false));
-  }, [targetAssetId]);
+      .finally(() => {
+        setColumnsLoading(false);
+      });
+  }, [targetAssetId, searchParams]);
 
-  // ── Selected Asset and Column Objects ────────────────────────────────────────
   const selectedAsset = assets.find((a) => String(a.asset_id) === String(targetAssetId));
   const selectedColumn = columns.find((c) => String(c.column_id) === String(targetColumnId));
 
-  // Reset form to defaults
   const handleResetForm = () => {
     setChangeType('DELETE_COLUMN');
     setNewColumnName('');
-    setNewDataType('varchar(100)');
+    setNewDataType('character varying(100)');
     setIsNullable(true);
     setDefaultValue('');
     setRationale('');
@@ -213,7 +207,6 @@ export default function Simulator() {
     }
   };
 
-  // ── 3. Validate & Execute Simulation ─────────────────────────────────────────
   const handleRunSimulation = (e) => {
     e.preventDefault();
     setFormError(null);
@@ -228,7 +221,6 @@ export default function Simulator() {
       return;
     }
 
-    // Build payload according to operation
     const payload = {
       target_asset_id: Number(targetAssetId),
       change_type: changeType,
@@ -304,8 +296,6 @@ export default function Simulator() {
     analyzeImpact(payload)
       .then((data) => {
         setSimulationResult(data);
-        // Scroll right side into view on small screens
-        window.scrollTo({ top: 300, behavior: 'smooth' });
       })
       .catch((err) => {
         setFormError(err.message || 'Simulation analysis failed.');
@@ -315,199 +305,236 @@ export default function Simulator() {
       });
   };
 
+  const handleDownloadPdf = async () => {
+    if (!simulationResult || !simulationResult.assessment_id) return;
+    setDownloadingPdf(true);
+    try {
+      await exportReportToPdf(simulationResult.assessment_id);
+    } catch (err) {
+      setFormError(`Failed to download PDF: ${err.message}`);
+    } finally {
+      setDownloadingPdf(false);
+    }
+  };
+
   return (
-    <div className="w-full px-space-xl py-space-2xl bg-background min-h-screen">
-      <div className="flex flex-col w-full gap-space-xl max-w-7xl mx-auto">
-
-        {/* ── Page Header & Safety Indicator ──────────────────────────── */}
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-space-md border-b border-surface-container-high/60 pb-space-lg">
-          <div className="flex flex-col gap-1">
-            <div className="flex items-center gap-space-xs font-code-sm text-code-sm text-primary uppercase tracking-wider">
-              <span className="material-symbols-outlined text-[16px]">bolt</span>
-              <span>Predictive Impact Engine</span>
-            </div>
-            <h1 className="font-headline-xl text-headline-xl text-on-surface font-bold tracking-tight">
-              Schema Change Simulator
-            </h1>
-            <p className="font-body-md text-body-md text-on-surface-variant max-w-2xl">
-              Understand downstream dependencies, foreign key constraints, and potential risks before modifying your database.
-            </p>
-          </div>
-
-          <div className="flex flex-col sm:flex-row items-start sm:items-center gap-space-sm self-start md:self-auto">
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-secondary/10 text-secondary font-medium text-xs border border-secondary/20 shadow-sm">
-              <span className="w-2 h-2 rounded-full bg-secondary animate-pulse" />
-              Non-Destructive Simulation (Target DB Untouched)
-            </span>
-          </div>
+    <div className="flex flex-col w-full gap-6">
+      {/* Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-semibold text-slate-900 tracking-tight">
+            Schema Change Impact Simulator
+          </h1>
+          <p className="text-sm text-slate-500 mt-0.5">
+            Evaluate foreign key cascades, breaking views, and blast-radius scores before altering live schemas.
+          </p>
         </div>
 
-        {/* ── Error Banner ─────────────────────────────────────────────── */}
-        {formError && (
-          <div className="bg-error-container rounded-xl p-space-md flex items-start gap-space-sm text-on-error-container shadow-sm border border-error/20">
-            <span className="material-symbols-outlined text-[20px] shrink-0 mt-0.5">error</span>
-            <div className="flex-1 text-body-md">{formError}</div>
+        <div className="flex items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 text-emerald-700 text-xs font-mono font-medium border border-emerald-200">
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+            Non-Destructive Simulation (Target DB Untouched)
+          </span>
+        </div>
+      </div>
+
+      {/* Error alert */}
+      {formError && (
+        <div className="bg-rose-50 border border-rose-200 rounded-xl p-3.5 text-xs text-rose-700 flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <span className="material-symbols-outlined text-[18px]">error</span>
+            <span>{formError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setFormError(null)}
+            className="text-rose-400 hover:text-rose-700 p-0.5"
+          >
+            <span className="material-symbols-outlined text-[16px]">close</span>
+          </button>
+        </div>
+      )}
+
+      {/* Main Two-Column Layout */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* Left Form: Configuration Card (5 cols) */}
+        <div className="lg:col-span-5 bg-white border border-slate-200/80 rounded-xl p-6 shadow-xs flex flex-col gap-4">
+          <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+            <div className="flex items-center gap-2">
+              <span className="material-symbols-outlined text-blue-600 text-[18px]">tune</span>
+              <h2 className="text-sm font-semibold text-slate-900">
+                Change Specification
+              </h2>
+            </div>
             <button
-              className="text-on-error-container hover:opacity-70 transition-opacity"
-              onClick={() => setFormError(null)}
+              type="button"
+              className="text-xs text-slate-400 hover:text-slate-700 font-medium cursor-pointer"
+              onClick={handleResetForm}
             >
-              <span className="material-symbols-outlined text-[18px]">close</span>
+              Reset
             </button>
           </div>
-        )}
 
-        {/* ── Main Two-Column Layout ───────────────────────────────────── */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-space-xl items-start">
-
-          {/* ── Left Column: Configuration Form (5 cols) ──────────────── */}
-          <div className="lg:col-span-5 xl:col-span-4 bg-surface-container-lowest rounded-xl p-space-xl shadow-sm border border-surface-container-high/60 flex flex-col gap-space-md">
-            <div className="flex items-center justify-between border-b border-surface-container-high/50 pb-space-sm">
-              <div className="flex items-center gap-2">
-                <span className="material-symbols-outlined text-primary text-[20px]">tune</span>
-                <h2 className="font-headline-sm text-headline-sm text-on-surface font-semibold">
-                  Change Configuration
-                </h2>
+          <form onSubmit={handleRunSimulation} className="flex flex-col gap-4 text-xs">
+            {/* 1. Target Asset */}
+            <div className="flex flex-col gap-1.5">
+              <label className="font-semibold text-slate-700 flex items-center justify-between">
+                <span>Target Table</span>
+                <span className="text-[10px] font-mono text-slate-400">Base tables</span>
+              </label>
+              <div className="relative">
+                <select
+                  className="w-full appearance-none bg-white text-slate-800 font-mono text-xs px-3 py-2 rounded-lg border border-slate-200 focus:outline-none focus:border-blue-500 cursor-pointer shadow-xs"
+                  value={targetAssetId}
+                  onChange={(e) => setTargetAssetId(e.target.value)}
+                  disabled={assetsLoading || simulating}
+                >
+                  {assets
+                    .filter((a) => a.asset_type === 'TABLE')
+                    .map((a) => (
+                      <option key={a.asset_id} value={a.asset_id}>
+                        {a.schema_name}.{a.asset_name} ({a.column_count || 0} cols)
+                      </option>
+                    ))}
+                </select>
+                <span className="material-symbols-outlined absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none text-[16px]">
+                  expand_more
+                </span>
               </div>
-              <button
-                type="button"
-                className="text-tertiary hover:text-on-surface font-label-sm text-label-sm transition-colors"
-                onClick={handleResetForm}
-              >
-                Reset
-              </button>
             </div>
 
-            <form onSubmit={handleRunSimulation} className="flex flex-col gap-space-md">
+            {/* 2. Operation Type Selector */}
+            <div className="flex flex-col gap-1.5">
+              <label className="font-semibold text-slate-700">
+                Change Operation
+              </label>
+              <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-50 border border-slate-200 rounded-lg">
+                {[
+                  { id: 'DELETE_COLUMN', label: 'Drop Column', icon: 'delete' },
+                  { id: 'RENAME_COLUMN', label: 'Rename', icon: 'drive_file_rename_outline' },
+                  { id: 'MODIFY_TYPE', label: 'Modify Type', icon: 'tune' },
+                  { id: 'ADD_COLUMN', label: 'Add Column', icon: 'add_circle' },
+                ].map((op) => (
+                  <button
+                    key={op.id}
+                    type="button"
+                    className={`flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-md font-medium text-xs transition-colors cursor-pointer ${
+                      changeType === op.id
+                        ? 'bg-white text-slate-900 shadow-xs font-semibold'
+                        : 'text-slate-500 hover:text-slate-800'
+                    }`}
+                    onClick={() => setChangeType(op.id)}
+                    disabled={simulating}
+                  >
+                    <span className="material-symbols-outlined text-[15px]">{op.icon}</span>
+                    <span>{op.label}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
 
-              {/* 1. Target Asset Dropdown */}
-              <div className="flex flex-col gap-1">
-                <label className="font-label-md text-label-md text-on-surface font-semibold flex items-center justify-between">
-                  <span>Target Table</span>
-                  <span className="text-[11px] font-normal text-tertiary">Base tables only</span>
+            {/* 3. Existing Column Selector (for DELETE, RENAME, MODIFY) */}
+            {changeType !== 'ADD_COLUMN' && (
+              <div className="flex flex-col gap-1.5">
+                <label className="font-semibold text-slate-700 flex items-center justify-between">
+                  <span>Target Column</span>
+                  {columnsLoading && <span className="text-[10px] text-slate-400">Loading columns…</span>}
                 </label>
                 <div className="relative">
                   <select
-                    className="w-full appearance-none bg-surface-container-low text-on-surface font-code-sm text-code-sm px-3 py-2 rounded-lg border border-surface-container-high focus:outline-none focus:border-primary focus:bg-surface-container-lowest transition-all cursor-pointer"
-                    value={targetAssetId}
-                    onChange={(e) => setTargetAssetId(e.target.value)}
-                    disabled={assetsLoading || simulating}
+                    className="w-full appearance-none bg-white text-slate-800 font-mono text-xs px-3 py-2 rounded-lg border border-slate-200 focus:outline-none focus:border-blue-500 cursor-pointer shadow-xs"
+                    value={targetColumnId}
+                    onChange={(e) => setTargetColumnId(e.target.value)}
+                    disabled={columnsLoading || simulating || columns.length === 0}
                   >
-                    {assets
-                      .filter((a) => a.asset_type === 'TABLE')
-                      .map((a) => (
-                        <option key={a.asset_id} value={a.asset_id}>
-                          {a.schema_name}.{a.asset_name} ({a.column_count || 0} cols)
-                        </option>
-                      ))}
+                    {columns.map((col) => (
+                      <option key={col.column_id} value={col.column_id}>
+                        {col.column_name} ({col.data_type}) {col.is_primary_key ? '★ PK' : col.is_foreign_key ? '↳ FK' : ''}
+                      </option>
+                    ))}
                   </select>
-                  <span className="material-symbols-outlined absolute right-2.5 top-1/2 -translate-y-1/2 text-tertiary pointer-events-none text-[18px]">
+                  <span className="material-symbols-outlined absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none text-[16px]">
                     expand_more
                   </span>
                 </div>
-              </div>
 
-              {/* 2. Change Operation Selector */}
-              <div className="flex flex-col gap-1.5">
-                <label className="font-label-md text-label-md text-on-surface font-semibold">
-                  Change Operation
-                </label>
-                <div className="grid grid-cols-2 gap-1.5 p-1 bg-surface-container-low rounded-lg">
-                  {[
-                    { id: 'DELETE_COLUMN', label: 'Drop Column', icon: 'delete' },
-                    { id: 'RENAME_COLUMN', label: 'Rename', icon: 'drive_file_rename_outline' },
-                    { id: 'MODIFY_TYPE', label: 'Modify Type', icon: 'tune' },
-                    { id: 'ADD_COLUMN', label: 'Add Column', icon: 'add_circle' },
-                  ].map((op) => (
-                    <button
-                      key={op.id}
-                      type="button"
-                      className={`flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-md font-label-sm text-label-sm transition-all
-                        ${changeType === op.id
-                          ? 'bg-primary text-on-primary font-semibold shadow-sm'
-                          : 'text-on-surface-variant hover:text-on-surface hover:bg-surface-container'
-                        }
-                      `}
-                      onClick={() => setChangeType(op.id)}
-                      disabled={simulating}
-                    >
-                      <span className="material-symbols-outlined text-[15px]">{op.icon}</span>
-                      <span>{op.label}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* 3. Existing Column Dropdown (for DELETE, RENAME, MODIFY_TYPE) */}
-              {changeType !== 'ADD_COLUMN' && (
-                <div className="flex flex-col gap-1">
-                  <label className="font-label-md text-label-md text-on-surface font-semibold flex items-center justify-between">
-                    <span>Target Column</span>
-                    {columnsLoading && <span className="text-[11px] text-tertiary">Loading columns…</span>}
-                  </label>
-                  <div className="relative">
-                    <select
-                      className="w-full appearance-none bg-surface-container-low text-on-surface font-code-sm text-code-sm px-3 py-2 rounded-lg border border-surface-container-high focus:outline-none focus:border-primary focus:bg-surface-container-lowest transition-all cursor-pointer"
-                      value={targetColumnId}
-                      onChange={(e) => setTargetColumnId(e.target.value)}
-                      disabled={columnsLoading || simulating || columns.length === 0}
-                    >
-                      {columns.map((col) => (
-                        <option key={col.column_id} value={col.column_id}>
-                          {col.column_name} ({col.data_type}) {col.is_primary_key ? '★ PK' : col.is_foreign_key ? '↳ FK' : ''}
-                        </option>
-                      ))}
-                    </select>
-                    <span className="material-symbols-outlined absolute right-2.5 top-1/2 -translate-y-1/2 text-tertiary pointer-events-none text-[18px]">
-                      expand_more
-                    </span>
+                {selectedColumn && (
+                  <div className="px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-[11px] font-mono text-slate-500 flex items-center justify-between">
+                    <span>Type: <strong className="text-slate-800">{selectedColumn.data_type}</strong></span>
+                    <span>{selectedColumn.is_nullable ? 'Nullable' : 'NOT NULL'}</span>
                   </div>
+                )}
+              </div>
+            )}
 
-                  {/* Active Column Info Badge */}
-                  {selectedColumn && (
-                    <div className="mt-1 px-2.5 py-1.5 bg-surface-container-low rounded text-[11px] font-code-sm text-tertiary flex items-center justify-between">
-                      <span>Type: <strong className="text-on-surface">{selectedColumn.data_type}</strong></span>
-                      <span>{selectedColumn.is_nullable ? 'NULL' : 'NOT NULL'}</span>
-                    </div>
-                  )}
-                </div>
-              )}
+            {/* 4. Operation-Specific Inputs */}
+            {changeType === 'RENAME_COLUMN' && (
+              <div className="flex flex-col gap-1.5">
+                <label className="font-semibold text-slate-700">New Column Name</label>
+                <input
+                  type="text"
+                  placeholder="e.g., customer_reference_code"
+                  className="w-full bg-white text-slate-800 font-mono text-xs px-3 py-2 rounded-lg border border-slate-200 focus:outline-none focus:border-blue-500 shadow-xs"
+                  value={newColumnName}
+                  onChange={(e) => setNewColumnName(e.target.value)}
+                  disabled={simulating}
+                />
+              </div>
+            )}
 
-              {/* 4. Conditional Fields per Operation */}
-
-              {/* A. RENAME_COLUMN */}
-              {changeType === 'RENAME_COLUMN' && (
-                <div className="flex flex-col gap-1">
-                  <label className="font-label-md text-label-md text-on-surface font-semibold">
-                    New Column Name
-                  </label>
+            {changeType === 'MODIFY_TYPE' && (
+              <div className="flex flex-col gap-1.5">
+                <label className="font-semibold text-slate-700">New Data Type</label>
+                <div className="flex gap-2">
                   <input
                     type="text"
-                    placeholder="e.g., customer_reference_id"
-                    className="w-full bg-surface-container-low text-on-surface font-code-sm text-code-sm px-3 py-2 rounded-lg border border-surface-container-high focus:outline-none focus:border-primary focus:bg-surface-container-lowest transition-all"
+                    placeholder="e.g., character varying(150)"
+                    className="flex-1 bg-white text-slate-800 font-mono text-xs px-3 py-2 rounded-lg border border-slate-200 focus:outline-none focus:border-blue-500 shadow-xs"
+                    value={newDataType}
+                    onChange={(e) => setNewDataType(e.target.value)}
+                    disabled={simulating}
+                  />
+                  <select
+                    className="bg-slate-50 text-slate-700 text-xs px-2 py-2 rounded-lg border border-slate-200 cursor-pointer shadow-xs"
+                    onChange={(e) => e.target.value && setNewDataType(e.target.value)}
+                    value=""
+                  >
+                    <option value="">Presets</option>
+                    {COMMON_POSTGRES_TYPES.map((t) => (
+                      <option key={t} value={t}>{t}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            )}
+
+            {changeType === 'ADD_COLUMN' && (
+              <div className="flex flex-col gap-3 pt-2 border-t border-slate-100">
+                <div className="flex flex-col gap-1.5">
+                  <label className="font-semibold text-slate-700">New Column Name</label>
+                  <input
+                    type="text"
+                    placeholder="e.g., loyalty_tier"
+                    className="w-full bg-white text-slate-800 font-mono text-xs px-3 py-2 rounded-lg border border-slate-200 focus:outline-none focus:border-blue-500 shadow-xs"
                     value={newColumnName}
                     onChange={(e) => setNewColumnName(e.target.value)}
                     disabled={simulating}
                   />
                 </div>
-              )}
 
-              {/* B. MODIFY_TYPE */}
-              {changeType === 'MODIFY_TYPE' && (
-                <div className="flex flex-col gap-1">
-                  <label className="font-label-md text-label-md text-on-surface font-semibold">
-                    New Data Type
-                  </label>
+                <div className="flex flex-col gap-1.5">
+                  <label className="font-semibold text-slate-700">Data Type</label>
                   <div className="flex gap-2">
                     <input
                       type="text"
-                      placeholder="e.g., varchar(150)"
-                      className="flex-1 bg-surface-container-low text-on-surface font-code-sm text-code-sm px-3 py-2 rounded-lg border border-surface-container-high focus:outline-none focus:border-primary focus:bg-surface-container-lowest transition-all"
+                      placeholder="e.g., character varying(50)"
+                      className="flex-1 bg-white text-slate-800 font-mono text-xs px-3 py-2 rounded-lg border border-slate-200 focus:outline-none focus:border-blue-500 shadow-xs"
                       value={newDataType}
                       onChange={(e) => setNewDataType(e.target.value)}
                       disabled={simulating}
                     />
                     <select
-                      className="appearance-none bg-surface-container-low text-on-surface text-xs px-2 py-2 rounded-lg border border-surface-container-high cursor-pointer"
+                      className="bg-slate-50 text-slate-700 text-xs px-2 py-2 rounded-lg border border-slate-200 cursor-pointer shadow-xs"
                       onChange={(e) => e.target.value && setNewDataType(e.target.value)}
                       value=""
                     >
@@ -518,467 +545,353 @@ export default function Simulator() {
                     </select>
                   </div>
                 </div>
-              )}
 
-              {/* C. ADD_COLUMN */}
-              {changeType === 'ADD_COLUMN' && (
-                <div className="flex flex-col gap-space-sm pt-1 border-t border-surface-container-high/40">
-                  <div className="flex flex-col gap-1">
-                    <label className="font-label-md text-label-md text-on-surface font-semibold">
-                      New Column Name
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="e.g., loyalty_tier"
-                      className="w-full bg-surface-container-low text-on-surface font-code-sm text-code-sm px-3 py-2 rounded-lg border border-surface-container-high focus:outline-none focus:border-primary focus:bg-surface-container-lowest transition-all"
-                      value={newColumnName}
-                      onChange={(e) => setNewColumnName(e.target.value)}
-                      disabled={simulating}
-                    />
-                  </div>
-
-                  <div className="flex flex-col gap-1">
-                    <label className="font-label-md text-label-md text-on-surface font-semibold">
-                      Data Type
-                    </label>
-                    <div className="flex gap-2">
-                      <input
-                        type="text"
-                        placeholder="e.g., varchar(50)"
-                        className="flex-1 bg-surface-container-low text-on-surface font-code-sm text-code-sm px-3 py-2 rounded-lg border border-surface-container-high focus:outline-none focus:border-primary focus:bg-surface-container-lowest transition-all"
-                        value={newDataType}
-                        onChange={(e) => setNewDataType(e.target.value)}
-                        disabled={simulating}
-                      />
-                      <select
-                        className="appearance-none bg-surface-container-low text-on-surface text-xs px-2 py-2 rounded-lg border border-surface-container-high cursor-pointer"
-                        onChange={(e) => e.target.value && setNewDataType(e.target.value)}
-                        value=""
-                      >
-                        <option value="">Presets</option>
-                        {COMMON_POSTGRES_TYPES.map((t) => (
-                          <option key={t} value={t}>{t}</option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-2 pt-1">
-                    <input
-                      id="col-nullable"
-                      type="checkbox"
-                      className="w-4 h-4 rounded text-primary border-surface-container-high focus:ring-primary cursor-pointer"
-                      checked={isNullable}
-                      onChange={(e) => setIsNullable(e.target.checked)}
-                      disabled={simulating}
-                    />
-                    <label htmlFor="col-nullable" className="font-body-sm text-body-sm text-on-surface cursor-pointer select-none">
-                      Nullable (recommended for safe migrations)
-                    </label>
-                  </div>
-
-                  <div className="flex flex-col gap-1">
-                    <label className="font-label-md text-label-md text-on-surface font-medium flex items-center justify-between">
-                      <span>Default Value (Optional)</span>
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="e.g., 'standard' or now()"
-                      className="w-full bg-surface-container-low text-on-surface font-code-sm text-code-sm px-3 py-2 rounded-lg border border-surface-container-high focus:outline-none focus:border-primary focus:bg-surface-container-lowest transition-all"
-                      value={defaultValue}
-                      onChange={(e) => setDefaultValue(e.target.value)}
-                      disabled={simulating}
-                    />
-                  </div>
-                </div>
-              )}
-
-              {/* 5. Optional Rationale */}
-              <div className="flex flex-col gap-1">
-                <label className="font-label-md text-label-md text-on-surface font-medium">
-                  Rationale / Migration Note <span className="text-tertiary text-xs">(Optional)</span>
-                </label>
-                <textarea
-                  rows="2"
-                  placeholder="e.g., Phase 2 customer schema refactor"
-                  className="w-full bg-surface-container-low text-on-surface font-body-sm text-body-sm px-3 py-2 rounded-lg border border-surface-container-high focus:outline-none focus:border-primary focus:bg-surface-container-lowest transition-all resize-none"
-                  value={rationale}
-                  onChange={(e) => setRationale(e.target.value)}
-                  disabled={simulating}
-                />
-              </div>
-
-              {/* 6. Action Submit Button */}
-              <div className="pt-2 flex flex-col gap-2">
-                <button
-                  type="submit"
-                  disabled={simulating || assetsLoading}
-                  className={`w-full py-2.5 px-4 rounded-lg font-label-md text-label-md font-semibold flex items-center justify-center gap-2 shadow-md transition-all
-                    ${simulating
-                      ? 'bg-primary/70 text-on-primary cursor-wait'
-                      : 'bg-primary hover:bg-primary-container text-on-primary'
-                    }
-                  `}
-                >
-                  {simulating ? (
-                    <>
-                      <span className="material-symbols-outlined text-[18px] animate-spin">progress_activity</span>
-                      <span>Traversing Dependencies…</span>
-                    </>
-                  ) : (
-                    <>
-                      <span className="material-symbols-outlined text-[18px]">play_arrow</span>
-                      <span>Run Simulation</span>
-                    </>
-                  )}
-                </button>
-              </div>
-            </form>
-          </div>
-
-          {/* ── Right Column: Risk Assessment Results (7 cols) ─────────── */}
-          <div className="lg:col-span-7 xl:col-span-8 flex flex-col gap-space-lg">
-
-            {/* State A: Before Simulation / Empty State */}
-            {!simulationResult && !simulating && (
-              <div className="bg-surface-container-lowest rounded-xl p-space-2xl shadow-sm border border-surface-container-high/60 flex flex-col items-center justify-center text-center gap-space-md py-16">
-                <div className="w-16 h-16 rounded-2xl bg-primary/10 text-primary flex items-center justify-center shadow-inner">
-                  <span className="material-symbols-outlined text-[36px]">science</span>
-                </div>
-                <div className="max-w-md">
-                  <h3 className="font-headline-md text-headline-md text-on-surface font-semibold">
-                    Ready to Simulate Schema Changes
-                  </h3>
-                  <p className="font-body-md text-body-md text-on-surface-variant mt-1.5">
-                    Configure a proposed table or column alteration on the left and run the simulation to preview downstream foreign keys, views, and risk impact.
-                  </p>
+                <div className="flex items-center gap-2">
+                  <input
+                    id="col-nullable"
+                    type="checkbox"
+                    className="w-4 h-4 rounded text-blue-600 border-slate-300 focus:ring-blue-500 cursor-pointer"
+                    checked={isNullable}
+                    onChange={(e) => setIsNullable(e.target.checked)}
+                    disabled={simulating}
+                  />
+                  <label htmlFor="col-nullable" className="text-slate-700 cursor-pointer select-none">
+                    Nullable column (recommended for safe migrations)
+                  </label>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 w-full max-w-xl mt-4 text-left">
-                  <div className="p-3 rounded-lg bg-surface-container-low border border-surface-container-high/40 flex flex-col gap-1">
-                    <span className="material-symbols-outlined text-secondary text-[20px]">shield</span>
-                    <span className="font-label-sm text-label-sm font-semibold text-on-surface">100% Non-Destructive</span>
-                    <span className="text-[11px] text-tertiary">Zero DDL executed on live database.</span>
-                  </div>
-                  <div className="p-3 rounded-lg bg-surface-container-low border border-surface-container-high/40 flex flex-col gap-1">
-                    <span className="material-symbols-outlined text-primary text-[20px]">account_tree</span>
-                    <span className="font-label-sm text-label-sm font-semibold text-on-surface">Transitive CTE</span>
-                    <span className="text-[11px] text-tertiary">Traces all direct and indirect hops.</span>
-                  </div>
-                  <div className="p-3 rounded-lg bg-surface-container-low border border-surface-container-high/40 flex flex-col gap-1">
-                    <span className="material-symbols-outlined text-tertiary text-[20px]">calculate</span>
-                    <span className="font-label-sm text-label-sm font-semibold text-on-surface">Deterministic Score</span>
-                    <span className="text-[11px] text-tertiary">Weighted formula: 40/35/25 model.</span>
-                  </div>
+                <div className="flex flex-col gap-1.5">
+                  <label className="font-semibold text-slate-700">Default Value (Optional)</label>
+                  <input
+                    type="text"
+                    placeholder="e.g., 'standard' or now()"
+                    className="w-full bg-white text-slate-800 font-mono text-xs px-3 py-2 rounded-lg border border-slate-200 focus:outline-none focus:border-blue-500 shadow-xs"
+                    value={defaultValue}
+                    onChange={(e) => setDefaultValue(e.target.value)}
+                    disabled={simulating}
+                  />
                 </div>
               </div>
             )}
 
-            {/* State B: Loading state */}
-            {simulating && (
-              <div className="bg-surface-container-lowest rounded-xl p-space-2xl shadow-sm border border-surface-container-high/60 flex flex-col items-center justify-center text-center gap-space-md py-20 animate-pulse">
-                <span className="material-symbols-outlined text-[48px] text-primary animate-spin">
-                  progress_activity
-                </span>
-                <div>
-                  <h3 className="font-headline-md text-headline-md text-on-surface font-semibold">
-                    Analyzing Schema Impact
-                  </h3>
-                  <p className="font-body-md text-body-md text-on-surface-variant mt-1">
-                    Recursively traversing dependency graph and calculating weighted risk…
-                  </p>
+            {/* 5. Migration Note */}
+            <div className="flex flex-col gap-1.5">
+              <label className="font-semibold text-slate-700">
+                Rationale / Note <span className="text-slate-400 font-normal">(Optional)</span>
+              </label>
+              <textarea
+                rows="2"
+                placeholder="e.g., Q4 customer schema normalization"
+                className="w-full bg-white text-slate-800 text-xs px-3 py-2 rounded-lg border border-slate-200 focus:outline-none focus:border-blue-500 shadow-xs resize-none"
+                value={rationale}
+                onChange={(e) => setRationale(e.target.value)}
+                disabled={simulating}
+              />
+            </div>
+
+            {/* 6. Submit Button */}
+            <button
+              type="submit"
+              disabled={simulating || assetsLoading}
+              className={`w-full py-2.5 px-4 rounded-lg font-medium text-xs flex items-center justify-center gap-2 shadow-xs transition-colors cursor-pointer ${
+                simulating
+                  ? 'bg-blue-400 text-white cursor-wait'
+                  : 'bg-blue-600 hover:bg-blue-700 text-white'
+              }`}
+            >
+              {simulating ? (
+                <>
+                  <span className="material-symbols-outlined text-[16px] animate-spin">progress_activity</span>
+                  <span>Traversing Dependency Graph…</span>
+                </>
+              ) : (
+                <>
+                  <span className="material-symbols-outlined text-[16px]">play_arrow</span>
+                  <span>Run Impact Simulation</span>
+                </>
+              )}
+            </button>
+          </form>
+        </div>
+
+        {/* Right Pane: Results (7 cols) */}
+        <div className="lg:col-span-7 flex flex-col gap-6">
+          {/* Empty State */}
+          {!simulationResult && !simulating && (
+            <div className="bg-white border border-slate-200/80 rounded-xl p-10 shadow-xs flex flex-col items-center justify-center text-center gap-3">
+              <div className="w-12 h-12 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center">
+                <span className="material-symbols-outlined text-[26px]">science</span>
+              </div>
+              <h3 className="text-base font-semibold text-slate-900">
+                Ready for Schema Simulation
+              </h3>
+              <p className="text-xs text-slate-500 max-w-sm">
+                Select a table and operation on the left to evaluate downstream dependencies, breaking views, and risk severity scores.
+              </p>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 w-full mt-4 text-left text-xs">
+                <div className="p-3 rounded-lg bg-slate-50 border border-slate-200/60">
+                  <span className="font-semibold text-slate-800 block">Non-Destructive</span>
+                  <span className="text-slate-500 text-[11px]">Evaluates against metadata; zero target table writes.</span>
+                </div>
+                <div className="p-3 rounded-lg bg-slate-50 border border-slate-200/60">
+                  <span className="font-semibold text-slate-800 block">Recursive CTE</span>
+                  <span className="text-slate-500 text-[11px]">Traces direct and indirect foreign key / view hops.</span>
+                </div>
+                <div className="p-3 rounded-lg bg-slate-50 border border-slate-200/60">
+                  <span className="font-semibold text-slate-800 block">Persisted Audit</span>
+                  <span className="text-slate-500 text-[11px]">Every assessment is recorded with reproducible ID.</span>
                 </div>
               </div>
-            )}
+            </div>
+          )}
 
-            {/* State C: Assessment Results */}
-            {simulationResult && !simulating && (
-              <>
-                {/* 1. Primary Risk Card with Gauge */}
-                <div className="bg-surface-container-lowest rounded-xl p-space-xl shadow-sm border border-surface-container-high/60 flex flex-col gap-space-lg">
-                  <div className="flex flex-col sm:flex-row items-center justify-between gap-space-md border-b border-surface-container-high/40 pb-space-md">
-                    <div className="flex flex-col gap-1 text-center sm:text-left">
-                      <div className="flex items-center gap-2 justify-center sm:justify-start">
-                        <span className="font-label-sm text-label-sm text-tertiary uppercase tracking-wider font-semibold">
-                          Simulation Result
-                        </span>
-                        <span className="px-2 py-0.5 rounded font-code-sm text-code-sm bg-primary/10 text-primary font-bold">
-                          {simulationResult.proposed_change?.change_type}
-                        </span>
-                      </div>
-                      <h2 className="font-headline-md text-headline-md text-on-surface font-bold">
-                        {simulationResult.summary}
-                      </h2>
-                    </div>
+          {/* Loading */}
+          {simulating && (
+            <div className="bg-white border border-slate-200/80 rounded-xl p-12 shadow-xs flex flex-col items-center justify-center text-center gap-3 animate-pulse">
+              <span className="material-symbols-outlined text-[36px] text-blue-600 animate-spin">
+                progress_activity
+              </span>
+              <div className="text-sm font-semibold text-slate-800">
+                Computing Schema Change Impact
+              </div>
+              <div className="text-xs text-slate-500">
+                Traversing recursive lineage and evaluating weighted risk formula…
+              </div>
+            </div>
+          )}
 
-                    {/* Circular/Semicircular Risk Gauge */}
-                    <div className="shrink-0">
-                      <RiskGauge
-                        score={simulationResult.risk_score}
-                        level={simulationResult.risk_level}
-                      />
-                    </div>
-                  </div>
-
-                  {/* 4 Summary Stat Micro-Cards */}
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-space-sm">
-                    <div className="bg-surface-container-low p-space-sm rounded-lg flex flex-col gap-0.5">
-                      <span className="text-[11px] font-label-sm text-tertiary uppercase font-semibold">
-                        Direct Impacts
-                      </span>
-                      <span className="font-headline-sm text-headline-sm font-bold text-on-surface">
-                        {simulationResult.counts?.direct ?? 0}
-                      </span>
-                      <span className="text-[10px] text-tertiary">1 hop away</span>
-                    </div>
-
-                    <div className="bg-surface-container-low p-space-sm rounded-lg flex flex-col gap-0.5">
-                      <span className="text-[11px] font-label-sm text-tertiary uppercase font-semibold">
-                        Indirect Impacts
-                      </span>
-                      <span className="font-headline-sm text-headline-sm font-bold text-on-surface">
-                        {simulationResult.counts?.indirect ?? 0}
-                      </span>
-                      <span className="text-[10px] text-tertiary">2+ hops away</span>
-                    </div>
-
-                    <div className="bg-surface-container-low p-space-sm rounded-lg flex flex-col gap-0.5">
-                      <span className="text-[11px] font-label-sm text-tertiary uppercase font-semibold">
-                        Total Affected
-                      </span>
-                      <span className="font-headline-sm text-headline-sm font-bold text-primary">
-                        {simulationResult.counts?.total ?? 0}
-                      </span>
-                      <span className="text-[10px] text-tertiary">downstream assets</span>
-                    </div>
-
-                    <div className="bg-surface-container-low p-space-sm rounded-lg flex flex-col gap-0.5">
-                      <span className="text-[11px] font-label-sm text-tertiary uppercase font-semibold">
-                        Max Depth
-                      </span>
-                      <span className="font-headline-sm text-headline-sm font-bold text-on-surface">
-                        {simulationResult.max_traversal_depth ?? 0}
-                      </span>
-                      <span className="text-[10px] text-tertiary">propagation hops</span>
-                    </div>
-                  </div>
-
-                  {/* Score Breakdown Progress Bars */}
-                  {simulationResult.score_breakdown && (
-                    <div className="flex flex-col gap-space-sm pt-space-xs border-t border-surface-container-high/40">
-                      <div className="flex items-center justify-between">
-                        <span className="font-label-sm text-label-sm text-tertiary uppercase tracking-wider font-semibold">
-                          Risk Score Formula Breakdown
-                        </span>
-                        <span className="text-[11px] text-tertiary">
-                          Rule-based weighted formula (40% Severity + 35% Criticality + 25% Breadth)
-                        </span>
-                      </div>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-space-md">
-                        {/* 1. Severity */}
-                        <div className="flex flex-col gap-1">
-                          <div className="flex items-center justify-between text-xs">
-                            <span className="text-on-surface font-medium">Change Severity (40%)</span>
-                            <span className="font-code-sm font-bold text-primary">
-                              {simulationResult.score_breakdown.severity} / 100
-                            </span>
-                          </div>
-                          <div className="w-full bg-surface-container h-2 rounded-full overflow-hidden">
-                            <div
-                              className="bg-primary h-full rounded-full transition-all duration-500"
-                              style={{ width: `${Math.min(100, simulationResult.score_breakdown.severity || 0)}%` }}
-                            />
-                          </div>
-                        </div>
-
-                        {/* 2. Criticality */}
-                        <div className="flex flex-col gap-1">
-                          <div className="flex items-center justify-between text-xs">
-                            <span className="text-on-surface font-medium">
-                              Asset Criticality (35%)
-                            </span>
-                            <span className="font-code-sm font-bold text-on-surface">
-                              {simulationResult.score_breakdown.max_criticality_score} / 100
-                            </span>
-                          </div>
-                          <div className="w-full bg-surface-container h-2 rounded-full overflow-hidden">
-                            <div
-                              className="bg-amber-500 h-full rounded-full transition-all duration-500"
-                              style={{ width: `${Math.min(100, simulationResult.score_breakdown.max_criticality_score || 0)}%` }}
-                            />
-                          </div>
-                        </div>
-
-                        {/* 3. Breadth */}
-                        <div className="flex flex-col gap-1">
-                          <div className="flex items-center justify-between text-xs">
-                            <span className="text-on-surface font-medium">Dependency Breadth (25%)</span>
-                            <span className="font-code-sm font-bold text-secondary">
-                              {simulationResult.score_breakdown.impact_breadth_score} / 100
-                            </span>
-                          </div>
-                          <div className="w-full bg-surface-container h-2 rounded-full overflow-hidden">
-                            <div
-                              className="bg-secondary h-full rounded-full transition-all duration-500"
-                              style={{ width: `${Math.min(100, simulationResult.score_breakdown.impact_breadth_score || 0)}%` }}
-                            />
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {/* 2. Impacted Downstream Assets Table */}
-                <div className="bg-surface-container-lowest rounded-xl p-space-xl shadow-sm border border-surface-container-high/60 flex flex-col gap-space-md">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
-                    <div>
-                      <h3 className="font-headline-sm text-headline-sm text-on-surface font-semibold">
-                        Impacted Downstream Entities
-                      </h3>
-                      <p className="font-body-sm text-body-sm text-tertiary">
-                        Asset-level structural dependency analysis identifies potential propagation pathways. Actual query failures depend on application SQL usage.
-                      </p>
-                    </div>
-                    <span className="font-code-sm text-code-sm px-2 py-0.5 rounded bg-surface-container text-tertiary">
-                      {simulationResult.impacted_assets?.length || 0} entities detected
-                    </span>
-                  </div>
-
-                  {!simulationResult.impacted_assets || simulationResult.impacted_assets.length === 0 ? (
-                    <div className="p-space-lg text-center bg-surface-container-low/50 rounded-lg text-body-sm text-tertiary italic">
-                      No downstream entities are impacted by this proposed schema change.
-                    </div>
-                  ) : (
-                    <div className="overflow-x-auto rounded-lg border border-surface-container-high/40">
-                      <table className="w-full text-left font-body-sm text-body-sm border-collapse">
-                        <thead>
-                          <tr className="bg-surface-container-low text-tertiary font-label-sm text-label-sm uppercase tracking-wider">
-                            <th className="py-2.5 px-3 font-semibold">Asset Name</th>
-                            <th className="py-2.5 px-3 font-semibold">Type</th>
-                            <th className="py-2.5 px-3 font-semibold">Impact Type</th>
-                            <th className="py-2.5 px-3 font-semibold">Distance</th>
-                            <th className="py-2.5 px-3 font-semibold">Dependency Path</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-surface-container-high/30 text-on-surface">
-                          {simulationResult.impacted_assets.map((item, idx) => {
-                            const isDirect = item.impact_type === 'DIRECT';
-                            const isView = item.asset_type_snapshot === 'VIEW';
-                            const isExpanded = expandedPathIdx === idx;
-
-                            return (
-                              <tr key={item.asset_id || idx} className="hover:bg-surface-container-low/50 transition-colors">
-                                {/* Name */}
-                                <td className="py-2.5 px-3 font-code-md text-code-md font-semibold text-primary">
-                                  {item.asset_schema_name}.{item.asset_name}
-                                </td>
-                                {/* Type */}
-                                <td className="py-2.5 px-3">
-                                  <span className={`px-1.5 py-0.5 rounded font-code-sm text-code-sm font-semibold ${isView ? 'bg-secondary/15 text-secondary' : 'bg-surface-container text-tertiary'}`}>
-                                    {item.asset_type_snapshot}
-                                  </span>
-                                </td>
-                                {/* Impact Type */}
-                                <td className="py-2.5 px-3">
-                                  <span className={`px-2 py-0.5 rounded font-code-sm text-code-sm font-bold ${isDirect ? 'bg-primary-fixed text-primary' : 'bg-surface-container-high text-tertiary'}`}>
-                                    {item.impact_type}
-                                  </span>
-                                </td>
-                                {/* Distance */}
-                                <td className="py-2.5 px-3 font-code-sm text-code-sm text-tertiary">
-                                  {item.hop_distance} {item.hop_distance === 1 ? 'hop' : 'hops'}
-                                </td>
-                                {/* Path & Reason */}
-                                <td className="py-2.5 px-3">
-                                  <div className="flex flex-col gap-1">
-                                    <div className="text-[12px] text-on-surface-variant">
-                                      {item.impact_reason}
-                                    </div>
-                                    {Array.isArray(item.dependency_path) && item.dependency_path.length > 0 && (
-                                      <div className="flex items-center gap-1 font-code-sm text-code-sm text-tertiary flex-wrap">
-                                        <span className="text-[10px] uppercase font-bold text-outline">Path:</span>
-                                        {item.dependency_path.map((node, nidx) => (
-                                          <span key={nidx} className="flex items-center gap-1">
-                                            {nidx > 0 && <span className="text-outline">→</span>}
-                                            <span className="bg-surface-container-low px-1.5 py-0.5 rounded text-on-surface">
-                                              {node}
-                                            </span>
-                                          </span>
-                                        ))}
-                                      </div>
-                                    )}
-                                  </div>
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-                </div>
-
-                {/* 3. Recommendations Card */}
-                {Array.isArray(simulationResult.recommendations) && simulationResult.recommendations.length > 0 && (
-                  <div className="bg-surface-container-lowest rounded-xl p-space-xl shadow-sm border border-surface-container-high/60 flex flex-col gap-space-sm">
+          {/* Result Card */}
+          {simulationResult && !simulating && (
+            <>
+              {/* Primary Score & Summary Card */}
+              <div className="bg-white border border-slate-200/80 rounded-xl p-6 shadow-xs flex flex-col gap-4">
+                <div className="flex flex-col sm:flex-row items-center justify-between gap-4 pb-4 border-b border-slate-100">
+                  <div>
                     <div className="flex items-center gap-2">
-                      <span className="material-symbols-outlined text-primary text-[20px]">assignment_turned_in</span>
-                      <h3 className="font-headline-sm text-headline-sm text-on-surface font-semibold">
-                        Migration Recommendations
-                      </h3>
+                      <span className="text-[11px] font-mono uppercase font-semibold text-slate-400">
+                        Assessment #{simulationResult.assessment_id}
+                      </span>
+                      <span className="px-2 py-0.5 rounded text-[10px] font-mono font-semibold bg-blue-50 text-blue-700 border border-blue-200">
+                        {simulationResult.proposed_change?.change_type}
+                      </span>
                     </div>
-                    <ul className="flex flex-col gap-2 pt-1 font-body-sm text-body-sm text-on-surface-variant">
-                      {simulationResult.recommendations.map((rec, idx) => (
-                        <li key={idx} className="flex items-start gap-2">
-                          <span className="material-symbols-outlined text-[16px] text-primary shrink-0 mt-0.5">
-                            arrow_right
-                          </span>
-                          <span>{rec}</span>
-                        </li>
-                      ))}
-                    </ul>
+                    <h2 className="text-base font-semibold text-slate-900 mt-1">
+                      {simulationResult.summary}
+                    </h2>
+                  </div>
+
+                  <div className="shrink-0">
+                    <RiskGauge
+                      score={simulationResult.risk_score}
+                      level={simulationResult.risk_level}
+                    />
+                  </div>
+                </div>
+
+                {/* 4 Summary Stat Chips */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                  <div className="p-3 rounded-lg bg-slate-50 border border-slate-200/60">
+                    <span className="text-[10px] font-mono uppercase text-slate-400 block font-medium">Direct Impact</span>
+                    <span className="text-lg font-bold font-mono text-slate-900">{simulationResult.counts?.direct ?? 0}</span>
+                    <span className="text-[10px] text-slate-500 block">1 hop distance</span>
+                  </div>
+
+                  <div className="p-3 rounded-lg bg-slate-50 border border-slate-200/60">
+                    <span className="text-[10px] font-mono uppercase text-slate-400 block font-medium">Indirect Impact</span>
+                    <span className="text-lg font-bold font-mono text-slate-900">{simulationResult.counts?.indirect ?? 0}</span>
+                    <span className="text-[10px] text-slate-500 block">2+ hops cascade</span>
+                  </div>
+
+                  <div className="p-3 rounded-lg bg-slate-50 border border-slate-200/60">
+                    <span className="text-[10px] font-mono uppercase text-slate-400 block font-medium">Total Blast Radius</span>
+                    <span className="text-lg font-bold font-mono text-blue-700">{simulationResult.counts?.total ?? 0}</span>
+                    <span className="text-[10px] text-slate-500 block">affected objects</span>
+                  </div>
+
+                  <div className="p-3 rounded-lg bg-slate-50 border border-slate-200/60">
+                    <span className="text-[10px] font-mono uppercase text-slate-400 block font-medium">Max Depth</span>
+                    <span className="text-lg font-bold font-mono text-slate-900">{simulationResult.max_traversal_depth ?? 0}</span>
+                    <span className="text-[10px] text-slate-500 block">traversal hops</span>
+                  </div>
+                </div>
+
+                {/* Formula Breakdown */}
+                {simulationResult.score_breakdown && (
+                  <div className="pt-3 border-t border-slate-100 flex flex-col gap-2">
+                    <div className="text-[11px] font-mono uppercase font-semibold text-slate-400">
+                      Score Calculation Breakdown (40% Severity / 35% Criticality / 25% Breadth)
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                      <div>
+                        <div className="flex justify-between text-[11px] font-mono mb-1">
+                          <span className="text-slate-600">Severity</span>
+                          <span className="font-bold text-blue-700">{simulationResult.score_breakdown.severity} / 100</span>
+                        </div>
+                        <div className="w-full bg-slate-100 h-1.5 rounded-full overflow-hidden">
+                          <div
+                            className="bg-blue-600 h-full rounded-full"
+                            style={{ width: `${Math.min(100, simulationResult.score_breakdown.severity || 0)}%` }}
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <div className="flex justify-between text-[11px] font-mono mb-1">
+                          <span className="text-slate-600">Criticality</span>
+                          <span className="font-bold text-amber-700">{simulationResult.score_breakdown.max_criticality_score} / 100</span>
+                        </div>
+                        <div className="w-full bg-slate-100 h-1.5 rounded-full overflow-hidden">
+                          <div
+                            className="bg-amber-500 h-full rounded-full"
+                            style={{ width: `${Math.min(100, simulationResult.score_breakdown.max_criticality_score || 0)}%` }}
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <div className="flex justify-between text-[11px] font-mono mb-1">
+                          <span className="text-slate-600">Breadth</span>
+                          <span className="font-bold text-emerald-700">{simulationResult.score_breakdown.impact_breadth_score} / 100</span>
+                        </div>
+                        <div className="w-full bg-slate-100 h-1.5 rounded-full overflow-hidden">
+                          <div
+                            className="bg-emerald-600 h-full rounded-full"
+                            style={{ width: `${Math.min(100, simulationResult.score_breakdown.impact_breadth_score || 0)}%` }}
+                          />
+                        </div>
+                      </div>
+                    </div>
                   </div>
                 )}
+              </div>
 
-                {/* 4. Saved Assessment Metadata Footer & Actions */}
-                <div className="bg-surface-container-low rounded-xl p-space-md flex flex-col sm:flex-row items-center justify-between gap-space-md border border-surface-container-high/50">
-                  <div className="flex flex-col gap-0.5 text-center sm:text-left">
-                    <span className="font-label-sm text-label-sm text-tertiary uppercase font-semibold">
-                      Persisted Audit Assessment
-                    </span>
-                    <span className="font-code-sm text-code-sm text-on-surface font-semibold">
-                      Assessment #{simulationResult.assessment_id} (Change #{simulationResult.change_id})
-                    </span>
-                    {simulationResult.assessed_at && (
-                      <span className="text-[11px] text-tertiary">
-                        Recorded: {new Date(simulationResult.assessed_at).toLocaleString()}
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="flex items-center gap-space-sm flex-wrap">
-                    <button
-                      className="px-space-md py-space-xs rounded bg-surface-container-lowest hover:bg-surface-container text-on-surface font-label-md text-label-md transition-colors shadow-sm border border-surface-container-high"
-                      onClick={() => navigate(`/reports?id=${simulationResult.assessment_id}`)}
-                    >
-                      <span className="material-symbols-outlined text-[16px] mr-1 inline-block align-middle">description</span>
-                      <span>View Saved Report</span>
-                    </button>
-                    <button
-                      className="px-space-md py-space-xs rounded bg-primary text-on-primary hover:bg-primary-container font-label-md text-label-md transition-all shadow-sm"
-                      onClick={handleResetForm}
-                    >
-                      <span className="material-symbols-outlined text-[16px] mr-1 inline-block align-middle">add</span>
-                      <span>Run Another Simulation</span>
-                    </button>
+              {/* Impacted Downstream Entities Table */}
+              <div className="bg-white border border-slate-200/80 rounded-xl shadow-xs overflow-hidden">
+                <div className="p-4 border-b border-slate-100 flex items-center justify-between">
+                  <div>
+                    <h3 className="text-sm font-semibold text-slate-900">
+                      Impacted Downstream Entities ({simulationResult.impacted_assets?.length || 0})
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Structural dependencies identified via recursive DAG traversal
+                    </p>
                   </div>
                 </div>
-              </>
-            )}
 
-          </div>
+                {(!simulationResult.impacted_assets || simulationResult.impacted_assets.length === 0) ? (
+                  <div className="p-6 text-center text-xs text-slate-400 italic">
+                    No downstream entities are structurally impacted by this change.
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead>
+                        <tr className="bg-slate-50 text-slate-500 font-mono text-[11px] uppercase tracking-wider border-b border-slate-100">
+                          <th className="py-2.5 px-4 font-semibold">Asset Name</th>
+                          <th className="py-2.5 px-3 font-semibold">Type</th>
+                          <th className="py-2.5 px-3 font-semibold">Scope</th>
+                          <th className="py-2.5 px-3 font-semibold">Distance</th>
+                          <th className="py-2.5 px-4 font-semibold">Path &amp; Reason</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {simulationResult.impacted_assets.map((item, idx) => (
+                          <tr key={item.asset_id || idx} className="hover:bg-slate-50/70 transition-colors">
+                            <td className="py-3 px-4 font-mono font-semibold text-blue-700">
+                              {item.asset_schema_name}.{item.asset_name}
+                            </td>
+                            <td className="py-3 px-3">
+                              <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-medium bg-slate-100 text-slate-700 border border-slate-200">
+                                {item.asset_type_snapshot}
+                              </span>
+                            </td>
+                            <td className="py-3 px-3">
+                              <span className="px-2 py-0.5 rounded text-[10px] font-mono font-semibold bg-blue-50 text-blue-700 border border-blue-200">
+                                {item.impact_type}
+                              </span>
+                            </td>
+                            <td className="py-3 px-3 font-mono text-slate-500">
+                              {item.hop_distance} hop{item.hop_distance === 1 ? '' : 's'}
+                            </td>
+                            <td className="py-3 px-4">
+                              <div className="text-slate-700 text-xs">{item.impact_reason}</div>
+                              {Array.isArray(item.dependency_path) && item.dependency_path.length > 0 && (
+                                <div className="text-[11px] font-mono text-slate-400 mt-0.5">
+                                  Path: {item.dependency_path.join(' → ')}
+                                </div>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+
+              {/* Recommendations Card */}
+              {Array.isArray(simulationResult.recommendations) && simulationResult.recommendations.length > 0 && (
+                <div className="bg-white border border-slate-200/80 rounded-xl p-5 shadow-xs flex flex-col gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="material-symbols-outlined text-blue-600 text-[18px]">verified</span>
+                    <h3 className="text-sm font-semibold text-slate-900">
+                      Migration Recommendations
+                    </h3>
+                  </div>
+                  <ul className="flex flex-col gap-1.5 pt-1 text-xs text-slate-600">
+                    {simulationResult.recommendations.map((rec, idx) => (
+                      <li key={idx} className="flex items-start gap-2">
+                        <span className="text-blue-600 font-bold">•</span>
+                        <span>{rec}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {/* Action Footer Card */}
+              <div className="bg-white border border-slate-200/80 rounded-xl p-4 shadow-xs flex flex-col sm:flex-row items-center justify-between gap-3">
+                <div className="text-xs text-slate-500 font-mono text-center sm:text-left">
+                  <span>Saved as Assessment #{simulationResult.assessment_id}</span>
+                  {simulationResult.assessed_at && (
+                    <span className="text-slate-400 ml-2">({new Date(simulationResult.assessed_at).toLocaleTimeString()})</span>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={handleDownloadPdf}
+                    disabled={downloadingPdf}
+                    className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium transition-colors shadow-xs flex items-center gap-1.5 disabled:opacity-60"
+                  >
+                    <span className="material-symbols-outlined text-[16px] text-rose-600">picture_as_pdf</span>
+                    <span>{downloadingPdf ? 'Exporting PDF...' : 'Download PDF'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => navigate(`/reports?id=${simulationResult.assessment_id}`)}
+                    className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium transition-colors shadow-xs flex items-center gap-1.5"
+                  >
+                    <span className="material-symbols-outlined text-[16px]">description</span>
+                    <span>View in History</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleResetForm}
+                    className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium transition-colors shadow-xs flex items-center gap-1"
+                  >
+                    <span className="material-symbols-outlined text-[16px]">add</span>
+                    <span>New Simulation</span>
+                  </button>
+                </div>
+              </div>
+            </>
+          )}
         </div>
       </div>
     </div>

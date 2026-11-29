@@ -6,7 +6,7 @@ const NAV_ITEMS = [
   { to: '/assets', label: 'Asset Catalog', icon: 'table_chart' },
   { to: '/lineage', label: 'Data Lineage', icon: 'account_tree' },
   { to: '/simulator', label: 'Impact Simulator', icon: 'bolt' },
-  { to: '/reports', label: 'Reports', icon: 'description' },
+  { to: '/reports', label: 'Reports & History', icon: 'description' },
 ];
 
 export default function Sidebar({ health, healthLoading, isOpen, onClose }) {
@@ -17,31 +17,31 @@ export default function Sidebar({ health, healthLoading, isOpen, onClose }) {
     <>
       {isOpen && (
         <div
-          className="fixed inset-0 bg-on-surface/40 z-40 lg:hidden"
+          className="fixed inset-0 bg-slate-900/30 backdrop-blur-xs z-40 lg:hidden"
           onClick={onClose}
           aria-hidden="true"
         />
       )}
 
       <aside
-        className={`fixed left-0 top-0 h-full w-[260px] bg-inverse-surface z-50 flex flex-col justify-between shadow-[0_1px_8px_rgba(0,0,0,0.08)] transition-transform duration-200 ${
+        className={`fixed left-0 top-0 h-full w-[260px] bg-white border-r border-slate-200 z-50 flex flex-col justify-between shadow-[1px_0_4px_rgba(0,0,0,0.02)] transition-transform duration-200 ${
           isOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
         }`}
       >
         <div className="flex flex-col">
           {/* Brand Header */}
-          <div className="h-16 px-space-lg flex items-center justify-between bg-inverse-surface">
-            <div className="flex items-center gap-space-sm min-w-0">
-              <div className="w-8 h-8 rounded-lg bg-primary flex items-center justify-center shrink-0">
-                <span className="material-symbols-outlined text-on-primary text-[20px]">
+          <div className="h-16 px-5 flex items-center justify-between border-b border-slate-100">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-8 h-8 rounded-lg bg-blue-600 flex items-center justify-center shrink-0 shadow-sm shadow-blue-500/20">
+                <span className="material-symbols-outlined text-white text-[19px]">
                   hub
                 </span>
               </div>
               <div className="flex flex-col min-w-0">
-                <span className="font-headline-sm text-headline-sm text-inverse-on-surface leading-tight truncate">
+                <span className="text-slate-900 font-semibold text-[15px] leading-tight truncate tracking-tight">
                   DataTrace AI
                 </span>
-                <span className="font-code-sm text-code-sm text-outline-variant tracking-wider uppercase truncate">
+                <span className="text-[11px] font-mono text-slate-400 font-medium tracking-wide uppercase truncate">
                   Postgres Intelligence
                 </span>
               </div>
@@ -49,7 +49,7 @@ export default function Sidebar({ health, healthLoading, isOpen, onClose }) {
             <button
               type="button"
               onClick={onClose}
-              className="lg:hidden text-inverse-on-surface/80 hover:text-inverse-on-surface p-1 rounded"
+              className="lg:hidden text-slate-400 hover:text-slate-700 p-1 rounded-md"
               aria-label="Close navigation menu"
             >
               <span className="material-symbols-outlined text-[20px]">close</span>
@@ -57,14 +57,14 @@ export default function Sidebar({ health, healthLoading, isOpen, onClose }) {
           </div>
 
           {/* Section Heading */}
-          <div className="px-space-md py-space-xs mt-space-xs">
-            <span className="font-label-sm text-label-sm text-outline-variant uppercase px-space-sm tracking-wider">
-              Architecture
+          <div className="px-5 pt-5 pb-2">
+            <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider font-mono">
+              Navigation
             </span>
           </div>
 
           {/* Navigation Links */}
-          <nav className="flex flex-col gap-space-2xs px-space-md" aria-label="Primary">
+          <nav className="flex flex-col gap-1 px-3" aria-label="Primary">
             {NAV_ITEMS.map((item) => (
               <NavLink
                 key={item.to}
@@ -73,48 +73,48 @@ export default function Sidebar({ health, healthLoading, isOpen, onClose }) {
                 onClick={onClose}
                 className={({ isActive }) =>
                   isActive
-                    ? 'flex items-center gap-space-sm px-space-sm py-space-xs transition-colors bg-primary text-on-primary font-label-md text-label-md rounded'
-                    : 'flex items-center gap-space-sm px-space-sm py-space-xs rounded text-inverse-on-surface/80 hover:bg-inverse-on-surface/10 hover:text-inverse-on-surface transition-colors font-body-md text-body-md'
+                    ? 'flex items-center gap-3 px-3 py-2 rounded-lg bg-blue-50 text-blue-700 font-medium text-sm transition-colors border border-blue-100'
+                    : 'flex items-center gap-3 px-3 py-2 rounded-lg text-slate-600 hover:bg-slate-50 hover:text-slate-900 text-sm font-medium transition-colors'
                 }
               >
-                <span className="material-symbols-outlined text-[18px]">{item.icon}</span>
-                <span>{item.label}</span>
+                <span className="material-symbols-outlined text-[19px] shrink-0">{item.icon}</span>
+                <span className="truncate">{item.label}</span>
               </NavLink>
             ))}
           </nav>
         </div>
 
         {/* Target DB Status Card */}
-        <div className="p-space-md">
-          <div className="bg-inverse-on-surface/5 p-space-sm rounded flex flex-col gap-space-xs shadow-[0_1px_3px_0_rgba(15,23,42,0.05)]">
+        <div className="p-4 border-t border-slate-100">
+          <div className="bg-slate-50 border border-slate-200/80 p-3 rounded-xl flex flex-col gap-1.5 shadow-xs">
             <div className="flex items-center justify-between">
-              <span className="font-label-sm text-label-sm text-outline-variant uppercase tracking-wider">
-                Target DB
+              <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider font-mono">
+                Target Database
               </span>
               {healthLoading ? (
-                <span className="inline-flex items-center gap-space-2xs px-space-xs py-space-2xs bg-inverse-on-surface/10 text-outline-variant rounded font-code-sm text-code-sm font-semibold">
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-slate-200 text-slate-600 rounded-full text-[10px] font-mono font-medium">
                   CHECKING
                 </span>
               ) : isConnected ? (
-                <span className="inline-flex items-center gap-space-2xs px-space-xs py-space-2xs bg-secondary-container/20 text-secondary-fixed rounded font-code-sm text-code-sm font-semibold">
-                  <span className="w-1.5 h-1.5 rounded-full bg-secondary-fixed animate-pulse" />
-                  LIVE
+                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-full text-[10px] font-mono font-semibold">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                  CONNECTED
                 </span>
               ) : (
-                <span className="inline-flex items-center gap-space-2xs px-space-xs py-space-2xs bg-error-container/20 text-error-container rounded font-code-sm text-code-sm font-semibold">
-                  <span className="w-1.5 h-1.5 rounded-full bg-error" />
+                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 bg-rose-50 text-rose-700 border border-rose-200 rounded-full text-[10px] font-mono font-semibold">
+                  <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
                   OFFLINE
                 </span>
               )}
             </div>
 
-            <div className="font-code-md text-code-md text-inverse-on-surface font-semibold truncate">
-              {healthLoading ? 'Checking backend...' : targetDbName}
+            <div className="text-xs font-mono font-semibold text-slate-800 truncate">
+              {healthLoading ? 'Verifying pool...' : targetDbName}
             </div>
 
-            <div className="flex items-center justify-between text-outline-variant font-code-sm text-code-sm">
-              <span className="truncate">PostgreSQL</span>
-              <span>{isConnected ? 'Read-Only' : 'Disconnected'}</span>
+            <div className="flex items-center justify-between text-slate-500 text-[11px] font-mono pt-0.5">
+              <span>PostgreSQL 16</span>
+              <span className="text-slate-400 font-medium">{isConnected ? 'Read-Only' : 'Disconnected'}</span>
             </div>
           </div>
         </div>

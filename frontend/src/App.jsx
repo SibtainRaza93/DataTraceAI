@@ -16,7 +16,7 @@ const ROUTE_TITLES = {
   '/assets': 'Asset Catalog',
   '/lineage': 'Data Lineage',
   '/simulator': 'Impact Simulator',
-  '/reports': 'Reports',
+  '/reports': 'Reports & History',
 };
 
 export default function App() {
@@ -47,7 +47,7 @@ export default function App() {
   const pageTitle = ROUTE_TITLES[location.pathname] || 'DataTrace AI';
 
   return (
-    <div className="min-h-screen bg-background text-on-surface">
+    <div className="min-h-screen bg-slate-50 text-slate-800 antialiased font-sans">
       <Sidebar
         health={health}
         healthLoading={healthLoading}
@@ -55,7 +55,7 @@ export default function App() {
         onClose={() => setSidebarOpen(false)}
       />
 
-      <div className="lg:pl-[260px]">
+      <div className="lg:pl-[260px] min-h-screen flex flex-col">
         <Navbar
           pageTitle={pageTitle}
           health={health}
@@ -64,8 +64,8 @@ export default function App() {
           onOpenSidebar={() => setSidebarOpen(true)}
         />
 
-        <main className="w-full pt-16 min-h-screen bg-background">
-          <div className="w-full px-space-lg lg:px-space-xl py-space-xl">
+        <main className="flex-1 w-full pt-16 bg-slate-50">
+          <div className="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
             <Routes>
               <Route
                 path="/"

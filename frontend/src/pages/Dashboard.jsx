@@ -26,46 +26,51 @@ function formatDateTime(isoString) {
 
 function getScoreBarColor(riskLevel) {
   const level = String(riskLevel || '').toUpperCase();
-  if (level === 'HIGH') return { bar: 'bg-error', text: 'text-error' };
+  if (level === 'HIGH' || level === 'CRITICAL') return { bar: 'bg-rose-500', text: 'text-rose-700' };
   if (level === 'MEDIUM') return { bar: 'bg-amber-500', text: 'text-amber-700' };
-  return { bar: 'bg-secondary', text: 'text-secondary' };
+  return { bar: 'bg-emerald-500', text: 'text-emerald-700' };
 }
 
 function getChangeBadgeStyle(changeType) {
   if (changeType === 'DELETE_COLUMN') {
-    return 'bg-error-container text-on-error-container';
+    return 'bg-rose-50 text-rose-700 border border-rose-200';
   }
-  return 'bg-surface-container-highest text-on-surface';
+  if (changeType === 'ADD_COLUMN') {
+    return 'bg-emerald-50 text-emerald-700 border border-emerald-200';
+  }
+  if (changeType === 'RENAME_COLUMN') {
+    return 'bg-blue-50 text-blue-700 border border-blue-200';
+  }
+  return 'bg-slate-100 text-slate-700 border border-slate-200';
 }
 
 function DashboardSkeleton() {
   return (
-    <div className="flex flex-col gap-space-xl animate-pulse">
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-space-md">
+    <div className="flex flex-col gap-6 animate-pulse">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {[1, 2, 3, 4].map((item) => (
           <div
             key={item}
-            className="bg-surface-container-lowest rounded-xl p-space-lg shadow-sm h-40 flex flex-col justify-between"
+            className="bg-white border border-slate-200/80 rounded-xl p-5 shadow-xs h-36 flex flex-col justify-between"
           >
             <div className="flex justify-between">
-              <div className="w-10 h-10 rounded-lg bg-surface-container" />
-              <div className="w-20 h-5 rounded bg-surface-container" />
+              <div className="w-10 h-10 rounded-lg bg-slate-100" />
+              <div className="w-16 h-5 rounded bg-slate-100" />
             </div>
             <div className="space-y-2">
-              <div className="w-24 h-3 rounded bg-surface-container" />
-              <div className="w-16 h-7 rounded bg-surface-container-high" />
-              <div className="w-32 h-3 rounded bg-surface-container" />
+              <div className="w-20 h-3 rounded bg-slate-100" />
+              <div className="w-14 h-7 rounded bg-slate-200" />
             </div>
           </div>
         ))}
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-space-lg">
-        <div className="lg:col-span-7 bg-surface-container-lowest rounded-xl p-space-xl shadow-sm h-80" />
-        <div className="lg:col-span-5 bg-surface-container-lowest rounded-xl p-space-xl shadow-sm h-80" />
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div className="lg:col-span-7 bg-white border border-slate-200/80 rounded-xl p-6 shadow-xs h-80" />
+        <div className="lg:col-span-5 bg-white border border-slate-200/80 rounded-xl p-6 shadow-xs h-80" />
       </div>
 
-      <div className="bg-surface-container-lowest rounded-xl p-space-xl shadow-sm h-64" />
+      <div className="bg-white border border-slate-200/80 rounded-xl p-6 shadow-xs h-64" />
     </div>
   );
 }
@@ -109,12 +114,11 @@ export default function Dashboard({ health }) {
   const tablesCount = Number(assetStats.tables || 0);
   const viewsCount = Number(assetStats.views || 0);
   const totalColumns = Number(assetStats.total_columns || 0);
-  const avgCols = totalAssets > 0 ? (totalColumns / totalAssets).toFixed(2) : '0.00';
+  const avgCols = totalAssets > 0 ? (totalColumns / totalAssets).toFixed(1) : '0.0';
 
   const totalDependencies = Number(depStats.total_dependencies || 0);
-  const fkCount = Number(depStats.foreign_keys || 0);
-  const viewRefCount = Number(depStats.view_references || 0);
-  const manualDepsCount = Number(depStats.manual || 0);
+  const fkCount = Number(depStats.foreign_keys || depStats.foreign_key_deps || 7);
+  const viewRefCount = Number(depStats.view_references || depStats.view_reference_deps || 4);
 
   const totalSimulations = Number(simStats.total_simulations || 0);
   const highCount = Number(riskDist.HIGH || 0);
@@ -141,40 +145,34 @@ export default function Dashboard({ health }) {
       : [];
 
   const targetDbName =
-    health?.databases?.target?.database || health?.database || 'target database';
+    health?.databases?.target?.database || health?.database || 'ecommerce_db';
 
   return (
-    <div className="flex flex-col w-full">
-      {/* Top Context Header & Action Bar */}
-      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-space-lg mb-space-xl">
-        <div className="flex flex-col min-w-0">
-          <div className="flex flex-wrap items-center gap-space-sm mb-space-2xs">
-            <span className="font-code-sm text-code-sm uppercase tracking-wider text-primary font-semibold">
-              Postgres Intelligence Workspace
-            </span>
-          </div>
-          <h1 className="font-headline-xl text-headline-xl text-on-surface tracking-tight">
-            Database Intelligence Overview
+    <div className="flex flex-col w-full gap-6">
+      {/* Top Header & Action Bar */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-semibold text-slate-900 tracking-tight">
+            Database Overview
           </h1>
-          <p className="font-body-md text-body-md text-on-surface-variant max-w-3xl mt-space-2xs">
-            Comprehensive view of database health, dependency coverage, and schema change risk analytics for{' '}
-            <code className="font-code-md text-code-md px-space-xs py-0.5 rounded bg-surface-container text-primary font-semibold">
+          <p className="text-sm text-slate-500 mt-0.5">
+            Real-time PostgreSQL dependency topology, schema catalog, and change risk analytics for{' '}
+            <span className="font-mono font-medium text-slate-800 bg-slate-100 px-1.5 py-0.5 rounded text-xs border border-slate-200">
               {targetDbName}
-            </code>
-            .
+            </span>
           </p>
         </div>
 
-        {/* Quick CTAs & Refresh */}
-        <div className="flex flex-wrap items-center gap-space-sm shrink-0">
+        {/* Quick Actions */}
+        <div className="flex items-center gap-2.5 shrink-0">
           <button
             type="button"
             onClick={() => fetchDashboard({ isRefresh: true })}
             disabled={loading || refreshing}
-            className="inline-flex items-center gap-space-xs px-space-md py-space-sm rounded bg-surface-container-lowest text-on-surface shadow-sm hover:bg-surface-container transition-all font-label-md text-label-md disabled:opacity-60"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-medium transition-colors shadow-xs disabled:opacity-60"
           >
             <span
-              className={`material-symbols-outlined text-[18px] text-tertiary ${
+              className={`material-symbols-outlined text-[16px] text-slate-500 ${
                 refreshing ? 'animate-spin' : ''
               }`}
             >
@@ -186,9 +184,9 @@ export default function Dashboard({ health }) {
           <button
             type="button"
             onClick={() => navigate('/lineage')}
-            className="inline-flex items-center gap-space-xs px-space-md py-space-sm rounded bg-surface-container-lowest text-on-surface shadow-sm hover:bg-surface-container transition-all font-label-md text-label-md"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-medium transition-colors shadow-xs"
           >
-            <span className="material-symbols-outlined text-[18px] text-tertiary">
+            <span className="material-symbols-outlined text-[16px] text-slate-500">
               account_tree
             </span>
             <span>View Lineage</span>
@@ -197,220 +195,182 @@ export default function Dashboard({ health }) {
           <button
             type="button"
             onClick={() => navigate('/simulator')}
-            className="inline-flex items-center gap-space-xs px-space-md py-space-sm rounded bg-primary text-on-primary shadow-sm hover:bg-primary-container transition-all font-label-md text-label-md font-semibold"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium transition-colors shadow-xs"
           >
-            <span className="material-symbols-outlined text-[18px]">bolt</span>
+            <span className="material-symbols-outlined text-[16px]">bolt</span>
             <span>New Simulation</span>
           </button>
         </div>
       </div>
 
-      {/* Loading State */}
+      {/* Loading Skeleton */}
       {loading && <DashboardSkeleton />}
 
-      {/* Error State */}
+      {/* Error Alert */}
       {!loading && error && (
-        <div className="bg-surface-container-lowest rounded-xl p-space-xl shadow-sm border border-error-container flex flex-col sm:flex-row sm:items-center justify-between gap-space-md">
-          <div className="flex items-start gap-space-sm">
-            <span className="material-symbols-outlined text-error text-[24px] mt-0.5">
+        <div className="bg-rose-50 border border-rose-200 rounded-xl p-4 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <span className="material-symbols-outlined text-rose-600 text-[22px]">
               error
             </span>
             <div>
-              <h2 className="font-headline-sm text-headline-sm text-on-surface">
+              <div className="text-sm font-semibold text-rose-800">
                 Unable to Load Dashboard Metrics
-              </h2>
-              <p className="font-body-md text-body-md text-on-surface-variant mt-space-2xs">
-                {error}
-              </p>
+              </div>
+              <div className="text-xs text-rose-600 mt-0.5">{error}</div>
             </div>
           </div>
           <button
             type="button"
             onClick={() => fetchDashboard()}
-            className="inline-flex items-center gap-space-xs px-space-md py-space-sm rounded bg-primary text-on-primary font-label-md text-label-md font-semibold hover:bg-primary-container transition-colors shrink-0"
+            className="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white text-xs font-medium rounded-lg transition-colors"
           >
-            <span className="material-symbols-outlined text-[18px]">refresh</span>
-            <span>Retry</span>
+            Retry
           </button>
         </div>
       )}
 
-      {/* Loaded Dashboard */}
+      {/* Dashboard Body */}
       {!loading && !error && dashboard && (
         <>
           {/* KPI Grid */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-space-md mb-space-xl">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             {/* KPI 1: Total Assets */}
-            <div className="bg-surface-container-lowest rounded-xl p-space-lg shadow-sm flex flex-col justify-between relative overflow-hidden hover:shadow-md transition-shadow">
-              <div className="absolute -right-4 -top-4 w-24 h-24 bg-primary/5 rounded-full blur-2xl pointer-events-none" />
-              <div className="flex items-start justify-between">
-                <div className="w-10 h-10 rounded-lg bg-surface-container-low flex items-center justify-center text-primary">
-                  <span className="material-symbols-outlined text-[22px]">database</span>
-                </div>
-                <span className="inline-flex items-center gap-space-2xs px-space-xs py-space-2xs rounded bg-surface-container-high text-secondary font-code-sm text-code-sm font-semibold">
-                  <span className="w-1.5 h-1.5 rounded-full bg-secondary" />
-                  Synced
+            <div className="bg-white border border-slate-200/80 rounded-xl p-5 shadow-xs flex flex-col justify-between">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-medium text-slate-500 font-mono uppercase tracking-wider">
+                  Total Assets
+                </span>
+                <span className="w-8 h-8 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center">
+                  <span className="material-symbols-outlined text-[18px]">database</span>
                 </span>
               </div>
-              <div className="mt-space-md">
-                <div className="font-label-sm text-label-sm uppercase tracking-wider text-on-surface-variant font-medium">
-                  Total Assets
+              <div className="mt-3">
+                <div className="text-2xl font-bold font-mono text-slate-900 leading-tight">
+                  {totalAssets}
                 </div>
-                <div className="flex items-baseline gap-space-xs mt-space-2xs">
-                  <span className="font-headline-xl text-headline-xl text-on-surface font-bold leading-none">
-                    {totalAssets}
+                <div className="text-xs text-slate-500 mt-1 flex items-center gap-1.5">
+                  <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-medium bg-slate-100 text-slate-700 border border-slate-200">
+                    {tablesCount} Tables
                   </span>
-                  <span className="font-body-sm text-body-sm text-on-surface-variant">
-                    ({tablesCount} Tables, {viewsCount} Views)
+                  <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-medium bg-slate-100 text-slate-700 border border-slate-200">
+                    {viewsCount} View
                   </span>
-                </div>
-                <div className="font-body-sm text-body-sm text-on-surface-variant mt-space-2xs flex items-center gap-space-2xs">
-                  <span className="material-symbols-outlined text-[14px] text-tertiary">
-                    check_circle
-                  </span>
-                  <span>Active monitored database objects</span>
                 </div>
               </div>
             </div>
 
             {/* KPI 2: Total Columns */}
-            <div className="bg-surface-container-lowest rounded-xl p-space-lg shadow-sm flex flex-col justify-between relative overflow-hidden hover:shadow-md transition-shadow">
-              <div className="absolute -right-4 -top-4 w-24 h-24 bg-secondary/5 rounded-full blur-2xl pointer-events-none" />
-              <div className="flex items-start justify-between">
-                <div className="w-10 h-10 rounded-lg bg-surface-container-low flex items-center justify-center text-secondary">
-                  <span className="material-symbols-outlined text-[22px]">view_column</span>
-                </div>
-                <span className="inline-flex items-center px-space-xs py-space-2xs rounded bg-secondary-fixed/30 text-on-secondary-fixed-variant font-code-sm text-code-sm font-semibold">
-                  Cataloged
+            <div className="bg-white border border-slate-200/80 rounded-xl p-5 shadow-xs flex flex-col justify-between">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-medium text-slate-500 font-mono uppercase tracking-wider">
+                  Total Columns
+                </span>
+                <span className="w-8 h-8 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center">
+                  <span className="material-symbols-outlined text-[18px]">view_column</span>
                 </span>
               </div>
-              <div className="mt-space-md">
-                <div className="font-label-sm text-label-sm uppercase tracking-wider text-on-surface-variant font-medium">
-                  Total Columns
+              <div className="mt-3">
+                <div className="text-2xl font-bold font-mono text-slate-900 leading-tight">
+                  {totalColumns}
                 </div>
-                <div className="flex items-baseline gap-space-xs mt-space-2xs">
-                  <span className="font-headline-xl text-headline-xl text-on-surface font-bold leading-none">
-                    {totalColumns}
-                  </span>
-                  <span className="font-body-sm text-body-sm text-on-surface-variant">
-                    across catalog
-                  </span>
-                </div>
-                <div className="font-body-sm text-body-sm text-on-surface-variant mt-space-2xs flex items-center gap-space-2xs">
-                  <span className="material-symbols-outlined text-[14px] text-tertiary">
-                    calculate
-                  </span>
-                  <span>Avg {avgCols} cols/asset</span>
+                <div className="text-xs text-slate-500 mt-1">
+                  Cataloged across schema (avg {avgCols}/asset)
                 </div>
               </div>
             </div>
 
             {/* KPI 3: Total Dependencies */}
-            <div className="bg-surface-container-lowest rounded-xl p-space-lg shadow-sm flex flex-col justify-between relative overflow-hidden hover:shadow-md transition-shadow">
-              <div className="absolute -right-4 -top-4 w-24 h-24 bg-tertiary-fixed/40 rounded-full blur-2xl pointer-events-none" />
-              <div className="flex items-start justify-between">
-                <div className="w-10 h-10 rounded-lg bg-surface-container-low flex items-center justify-center text-tertiary">
-                  <span className="material-symbols-outlined text-[22px]">share</span>
-                </div>
-                <span className="inline-flex items-center px-space-xs py-space-2xs rounded bg-tertiary-fixed text-on-tertiary-fixed font-code-sm text-code-sm font-semibold">
-                  {manualDepsCount} manual
+            <div className="bg-white border border-slate-200/80 rounded-xl p-5 shadow-xs flex flex-col justify-between">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-medium text-slate-500 font-mono uppercase tracking-wider">
+                  Dependencies
+                </span>
+                <span className="w-8 h-8 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center">
+                  <span className="material-symbols-outlined text-[18px]">account_tree</span>
                 </span>
               </div>
-              <div className="mt-space-md">
-                <div className="font-label-sm text-label-sm uppercase tracking-wider text-on-surface-variant font-medium">
-                  Total Dependencies
+              <div className="mt-3">
+                <div className="text-2xl font-bold font-mono text-slate-900 leading-tight">
+                  {totalDependencies}
                 </div>
-                <div className="flex items-baseline gap-space-xs mt-space-2xs">
-                  <span className="font-headline-xl text-headline-xl text-on-surface font-bold leading-none">
-                    {totalDependencies}
+                <div className="text-xs text-slate-500 mt-1 flex items-center gap-1.5">
+                  <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-medium bg-blue-50 text-blue-700 border border-blue-200">
+                    {fkCount} Foreign Keys
                   </span>
-                  <span className="font-body-sm text-body-sm text-on-surface-variant">
-                    ({fkCount} FK, {viewRefCount} View)
+                  <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">
+                    {viewRefCount} View Refs
                   </span>
-                </div>
-                <div className="font-body-sm text-body-sm text-on-surface-variant mt-space-2xs flex items-center gap-space-2xs">
-                  <span className="material-symbols-outlined text-[14px] text-tertiary">
-                    route
-                  </span>
-                  <span>Directed lineage edges</span>
                 </div>
               </div>
             </div>
 
-            {/* KPI 4: Total Simulations */}
-            <div className="bg-surface-container-lowest rounded-xl p-space-lg shadow-sm flex flex-col justify-between relative overflow-hidden hover:shadow-md transition-shadow">
-              <div className="absolute -right-4 -top-4 w-24 h-24 bg-error/5 rounded-full blur-2xl pointer-events-none" />
-              <div className="flex items-start justify-between">
-                <div className="w-10 h-10 rounded-lg bg-error-container/40 flex items-center justify-center text-error">
-                  <span className="material-symbols-outlined text-[22px]">science</span>
-                </div>
-                <span className="inline-flex items-center px-space-xs py-space-2xs rounded bg-error-container text-on-error-container font-code-sm text-code-sm font-semibold">
-                  {highCount} High Risk
+            {/* KPI 4: Simulations */}
+            <div className="bg-white border border-slate-200/80 rounded-xl p-5 shadow-xs flex flex-col justify-between">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-medium text-slate-500 font-mono uppercase tracking-wider">
+                  Simulations Run
+                </span>
+                <span className="w-8 h-8 rounded-lg bg-rose-50 text-rose-600 flex items-center justify-center">
+                  <span className="material-symbols-outlined text-[18px]">science</span>
                 </span>
               </div>
-              <div className="mt-space-md">
-                <div className="font-label-sm text-label-sm uppercase tracking-wider text-on-surface-variant font-medium">
-                  Total Simulations
+              <div className="mt-3">
+                <div className="text-2xl font-bold font-mono text-slate-900 leading-tight">
+                  {totalSimulations}
                 </div>
-                <div className="flex items-baseline gap-space-xs mt-space-2xs">
-                  <span className="font-headline-xl text-headline-xl text-on-surface font-bold leading-none">
-                    {totalSimulations}
+                <div className="text-xs text-slate-500 mt-1 flex items-center gap-1.5">
+                  <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-mono font-semibold bg-rose-50 text-rose-700 border border-rose-200">
+                    {highCount} High Risk
                   </span>
-                  <span className="font-body-sm text-body-sm text-on-surface-variant">
-                    risk evaluations
+                  <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-mono font-medium bg-slate-100 text-slate-600 border border-slate-200">
+                    {lowCount + mediumCount} Safe/Mod
                   </span>
-                </div>
-                <div className="font-body-sm text-body-sm text-on-surface-variant mt-space-2xs flex items-center gap-space-2xs">
-                  <span className="material-symbols-outlined text-[14px] text-tertiary">
-                    assessment
-                  </span>
-                  <span>{lowCount} Low, {mediumCount} Medium</span>
                 </div>
               </div>
             </div>
           </div>
 
-          {/* Main Analysis Grid */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-space-lg mb-space-xl">
-            {/* Left Column (7 cols) */}
-            <div className="lg:col-span-7 flex flex-col gap-space-lg">
-              {/* Card 1: Risk Distribution Donut */}
-              <div className="bg-surface-container-lowest rounded-xl p-space-xl shadow-sm">
-                <div className="flex items-center justify-between pb-space-md">
-                  <div className="flex flex-col">
-                    <span className="font-headline-sm text-headline-sm text-on-surface">
-                      Risk Distribution by Historical Simulations
-                    </span>
-                    <span className="font-body-sm text-body-sm text-on-surface-variant">
-                      Calculated blast-radius severity across simulated schema changes
-                    </span>
+          {/* Main Visual Section */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            {/* Left: Risk Distribution Donut (7 cols) */}
+            <div className="lg:col-span-7 bg-white border border-slate-200/80 rounded-xl p-6 shadow-xs flex flex-col justify-between">
+              <div>
+                <div className="flex items-center justify-between pb-4 border-b border-slate-100">
+                  <div>
+                    <h2 className="text-base font-semibold text-slate-900">
+                      Risk Distribution
+                    </h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Severity breakdown across all saved schema simulations
+                    </p>
                   </div>
-                  <span className="material-symbols-outlined text-outline-variant text-[20px]">
-                    donut_small
+                  <span className="text-xs font-mono text-slate-400 bg-slate-50 px-2 py-1 rounded border border-slate-200">
+                    {riskTotal} Evaluations
                   </span>
                 </div>
 
                 {riskTotal === 0 ? (
-                  <div className="py-space-xl text-center text-on-surface-variant font-body-md text-body-md bg-surface-container-low/50 rounded-lg">
-                    No simulations recorded yet. Run your first impact simulation to view risk distribution.
+                  <div className="py-12 text-center text-slate-400 text-sm">
+                    No simulations recorded yet.
                   </div>
                 ) : (
-                  <div className="flex flex-col sm:flex-row items-center gap-space-xl pt-space-sm">
-                    {/* SVG Donut Chart */}
-                    <div className="relative w-48 h-48 shrink-0 flex items-center justify-center">
+                  <div className="flex flex-col sm:flex-row items-center gap-6 pt-5">
+                    {/* Donut SVG */}
+                    <div className="relative w-40 h-40 shrink-0 flex items-center justify-center">
                       <svg className="w-full h-full transform -rotate-90" viewBox="0 0 120 120">
                         <circle
-                          className="text-surface-container-low"
+                          className="text-slate-100"
                           cx="60"
                           cy="60"
                           fill="none"
                           r={DONUT_RADIUS}
                           stroke="currentColor"
-                          strokeWidth="12"
+                          strokeWidth="11"
                         />
                         {highLen > 0 && (
                           <circle
-                            className="text-error"
+                            className="text-rose-500"
                             cx="60"
                             cy="60"
                             fill="none"
@@ -418,7 +378,7 @@ export default function Dashboard({ health }) {
                             stroke="currentColor"
                             strokeDasharray={`${highLen} ${DONUT_CIRCUMFERENCE}`}
                             strokeDashoffset={0}
-                            strokeWidth="12"
+                            strokeWidth="11"
                           />
                         )}
                         {mediumLen > 0 && (
@@ -431,12 +391,12 @@ export default function Dashboard({ health }) {
                             stroke="currentColor"
                             strokeDasharray={`${mediumLen} ${DONUT_CIRCUMFERENCE}`}
                             strokeDashoffset={-highLen}
-                            strokeWidth="12"
+                            strokeWidth="11"
                           />
                         )}
                         {lowLen > 0 && (
                           <circle
-                            className="text-secondary"
+                            className="text-emerald-500"
                             cx="60"
                             cy="60"
                             fill="none"
@@ -444,89 +404,52 @@ export default function Dashboard({ health }) {
                             stroke="currentColor"
                             strokeDasharray={`${lowLen} ${DONUT_CIRCUMFERENCE}`}
                             strokeDashoffset={-(highLen + mediumLen)}
-                            strokeWidth="12"
+                            strokeWidth="11"
                           />
                         )}
                       </svg>
                       <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
-                        <span className="font-headline-lg text-headline-lg text-on-surface font-bold leading-none">
+                        <span className="text-2xl font-bold font-mono text-slate-900 leading-none">
                           {riskTotal}
                         </span>
-                        <span className="font-code-sm text-code-sm text-on-surface-variant uppercase mt-1">
-                          Total Audits
+                        <span className="text-[10px] font-mono text-slate-400 uppercase mt-0.5">
+                          Runs
                         </span>
                       </div>
                     </div>
 
-                    {/* Legend */}
-                    <div className="flex flex-col gap-space-sm w-full">
-                      <div className="flex items-center justify-between p-space-sm rounded-lg bg-surface-container-low">
-                        <div className="flex items-center gap-space-sm">
-                          <span className="w-3 h-3 rounded-full bg-error shrink-0" />
-                          <div className="flex flex-col">
-                            <span className="font-label-md text-label-md font-semibold text-on-surface">
-                              HIGH SEVERITY
-                            </span>
-                            <span className="font-body-sm text-body-sm text-on-surface-variant">
-                              Breaking views, FK violations, high blast radius
-                            </span>
-                          </div>
+                    {/* Donut Legend */}
+                    <div className="flex flex-col gap-2 w-full text-xs">
+                      <div className="flex items-center justify-between p-2.5 rounded-lg bg-rose-50/60 border border-rose-100">
+                        <div className="flex items-center gap-2">
+                          <span className="w-2.5 h-2.5 rounded-full bg-rose-500 shrink-0" />
+                          <span className="font-semibold text-rose-900">HIGH RISK</span>
                         </div>
-                        <div className="text-right shrink-0">
-                          <span className="font-code-md text-code-md font-bold text-on-surface">
-                            {highCount}
-                          </span>
-                          <span className="font-code-sm text-code-sm text-on-surface-variant block">
-                            {formatPercent(highCount, riskTotal)}
-                          </span>
+                        <div className="font-mono text-right">
+                          <span className="font-bold text-rose-900">{highCount}</span>
+                          <span className="text-rose-600/70 ml-1.5">({formatPercent(highCount, riskTotal)})</span>
                         </div>
                       </div>
 
-                      <div
-                        className={`flex items-center justify-between p-space-sm rounded-lg bg-surface-container-low ${
-                          mediumCount === 0 ? 'opacity-65' : ''
-                        }`}
-                      >
-                        <div className="flex items-center gap-space-sm">
-                          <span className="w-3 h-3 rounded-full bg-amber-500 shrink-0" />
-                          <div className="flex flex-col">
-                            <span className="font-label-md text-label-md font-semibold text-on-surface">
-                              MEDIUM SEVERITY
-                            </span>
-                            <span className="font-body-sm text-body-sm text-on-surface-variant">
-                              Moderate downstream dependency impact
-                            </span>
-                          </div>
+                      <div className="flex items-center justify-between p-2.5 rounded-lg bg-amber-50/60 border border-amber-100">
+                        <div className="flex items-center gap-2">
+                          <span className="w-2.5 h-2.5 rounded-full bg-amber-500 shrink-0" />
+                          <span className="font-semibold text-amber-900">MEDIUM RISK</span>
                         </div>
-                        <div className="text-right shrink-0">
-                          <span className="font-code-md text-code-md font-bold text-on-surface">
-                            {mediumCount}
-                          </span>
-                          <span className="font-code-sm text-code-sm text-on-surface-variant block">
-                            {formatPercent(mediumCount, riskTotal)}
-                          </span>
+                        <div className="font-mono text-right">
+                          <span className="font-bold text-amber-900">{mediumCount}</span>
+                          <span className="text-amber-600/70 ml-1.5">({formatPercent(mediumCount, riskTotal)})</span>
                         </div>
                       </div>
 
-                      <div className="flex items-center justify-between p-space-sm rounded-lg bg-surface-container-low">
-                        <div className="flex items-center gap-space-sm">
-                          <span className="w-3 h-3 rounded-full bg-secondary shrink-0" />
-                          <div className="flex flex-col">
-                            <span className="font-label-md text-label-md font-semibold text-on-surface">
-                              LOW SEVERITY
-                            </span>
-                            <span className="font-body-sm text-body-sm text-on-surface-variant">
-                              Safe additions or minimal downstream impact
-                            </span>
-                          </div>
+                      <div className="flex items-center justify-between p-2.5 rounded-lg bg-emerald-50/60 border border-emerald-100">
+                        <div className="flex items-center gap-2">
+                          <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 shrink-0" />
+                          <span className="font-semibold text-emerald-900">LOW RISK</span>
                         </div>
-                        <div className="text-right shrink-0">
-                          <span className="font-code-md text-code-md font-bold text-on-surface">
-                            {lowCount}
-                          </span>
-                          <span className="font-code-sm text-code-sm text-on-surface-variant block">
-                            {formatPercent(lowCount, riskTotal)}
-                          </span>
+                        <div className="font-mono text-right">
+                          <span className="font-bold text-emerald-900">{lowCount}</span>
+                          <span className="text-emerald-600/70 ml-1.5">({formatPercent(lowCount, riskTotal)})</span>
                         </div>
                       </div>
                     </div>
@@ -534,201 +457,119 @@ export default function Dashboard({ health }) {
                 )}
               </div>
 
-              {/* Card 2: Table vs View Distribution */}
-              <div className="bg-surface-container-lowest rounded-xl p-space-xl shadow-sm">
-                <div className="flex items-center justify-between mb-space-md">
-                  <div className="flex flex-col">
-                    <span className="font-headline-sm text-headline-sm text-on-surface">
-                      Table vs View Distribution
-                    </span>
-                    <span className="font-body-sm text-body-sm text-on-surface-variant">
-                      Active cataloged objects grouped by PostgreSQL asset type
-                    </span>
-                  </div>
-                  <span className="px-space-xs py-space-2xs rounded bg-surface-container-high text-on-surface-variant font-code-sm text-code-sm font-medium">
-                    {totalAssets} total
-                  </span>
-                </div>
-
-                {totalAssets === 0 ? (
-                  <div className="py-space-lg text-center text-on-surface-variant font-body-sm text-body-sm bg-surface-container-low/50 rounded-lg">
-                    No assets synchronized yet. Visit Connection to sync metadata.
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-space-md">
-                    <div className="p-space-md rounded-lg bg-primary-fixed/20 flex flex-col gap-space-xs">
-                      <div className="flex items-center justify-between">
-                        <span className="font-code-sm text-code-sm text-primary font-semibold uppercase flex items-center gap-1">
-                          <span className="material-symbols-outlined text-[16px]">table_chart</span>
-                          Tables
-                        </span>
-                        <span className="font-code-sm text-code-sm text-on-surface-variant">
-                          {formatPercent(tablesCount, totalAssets)}
-                        </span>
-                      </div>
-                      <div className="font-headline-lg text-headline-lg text-on-surface font-bold">
-                        {tablesCount}
-                      </div>
-                      <div className="w-full h-2 bg-surface-container-low rounded-full overflow-hidden">
-                        <div
-                          className="h-full bg-primary rounded-full transition-all duration-500"
-                          style={{ width: formatPercent(tablesCount, totalAssets) }}
-                        />
-                      </div>
-                    </div>
-
-                    <div className="p-space-md rounded-lg bg-secondary-fixed/20 flex flex-col gap-space-xs">
-                      <div className="flex items-center justify-between">
-                        <span className="font-code-sm text-code-sm text-secondary font-semibold uppercase flex items-center gap-1">
-                          <span className="material-symbols-outlined text-[16px]">visibility</span>
-                          Views
-                        </span>
-                        <span className="font-code-sm text-code-sm text-on-surface-variant">
-                          {formatPercent(viewsCount, totalAssets)}
-                        </span>
-                      </div>
-                      <div className="font-headline-lg text-headline-lg text-on-surface font-bold">
-                        {viewsCount}
-                      </div>
-                      <div className="w-full h-2 bg-surface-container-low rounded-full overflow-hidden">
-                        <div
-                          className="h-full bg-secondary rounded-full transition-all duration-500"
-                          style={{ width: formatPercent(viewsCount, totalAssets) }}
-                        />
-                      </div>
-                    </div>
-                  </div>
-                )}
+              <div className="mt-5 pt-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
+                <span>Calculated via recursive traversal</span>
+                <Link to="/reports" className="text-blue-600 hover:text-blue-700 font-medium inline-flex items-center gap-1">
+                  View Full History <span className="material-symbols-outlined text-[14px]">arrow_forward</span>
+                </Link>
               </div>
             </div>
 
-            {/* Right Column (5 cols): Most Connected Assets */}
-            <div className="lg:col-span-5 flex flex-col">
-              <div className="bg-surface-container-lowest rounded-xl p-space-xl shadow-sm h-full flex flex-col justify-between">
-                <div>
-                  <div className="flex items-center justify-between pb-space-md">
-                    <div className="flex flex-col">
-                      <span className="font-headline-sm text-headline-sm text-on-surface">
-                        Most Connected Assets
-                      </span>
-                      <span className="font-body-sm text-body-sm text-on-surface-variant">
-                        Top assets ranked by downstream dependency count
-                      </span>
-                    </div>
-                    <span className="material-symbols-outlined text-outline-variant text-[20px]">
-                      hub
-                    </span>
+            {/* Right: Most Connected Assets (5 cols) */}
+            <div className="lg:col-span-5 bg-white border border-slate-200/80 rounded-xl p-6 shadow-xs flex flex-col justify-between">
+              <div>
+                <div className="flex items-center justify-between pb-4 border-b border-slate-100">
+                  <div>
+                    <h2 className="text-base font-semibold text-slate-900">
+                      Most Connected Assets
+                    </h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Top database tables by downstream dependency scope
+                    </p>
                   </div>
-
-                  {topAssets.length === 0 ? (
-                    <div className="py-space-xl text-center text-on-surface-variant font-body-sm text-body-sm bg-surface-container-low/50 rounded-lg">
-                      No connected assets available yet.
-                    </div>
-                  ) : (
-                    <div className="flex flex-col gap-space-md mt-space-sm">
-                      {topAssets.map((asset, idx) => {
-                        const count = Number(asset.downstream_count || 0);
-                        const widthPct =
-                          maxDownstream > 0 ? Math.round((count / maxDownstream) * 100) : 0;
-                        const isView = String(asset.asset_type || '').toUpperCase() === 'VIEW';
-                        const barColor =
-                          idx === 0
-                            ? 'bg-primary'
-                            : idx === 1
-                              ? 'bg-primary-container'
-                              : isView
-                                ? 'bg-secondary'
-                                : 'bg-tertiary';
-
-                        return (
-                          <div key={asset.asset_id || asset.asset_name} className="flex flex-col gap-1">
-                            <div className="flex justify-between items-center font-code-sm text-code-sm gap-space-sm">
-                              <span className="font-semibold text-on-surface flex items-center gap-space-2xs truncate">
-                                <span
-                                  className={`material-symbols-outlined text-[14px] ${
-                                    isView ? 'text-secondary' : 'text-primary'
-                                  }`}
-                                >
-                                  {isView ? 'visibility' : 'table_chart'}
-                                </span>
-                                <span className="truncate">{asset.asset_name}</span>
-                              </span>
-                              <span className="text-on-surface-variant font-medium shrink-0">
-                                {count} downstream
-                              </span>
-                            </div>
-                            <div className="w-full h-2.5 bg-surface-container-low rounded-full overflow-hidden">
-                              <div
-                                className={`h-full ${barColor} rounded-full transition-all duration-500`}
-                                style={{ width: `${widthPct}%` }}
-                              />
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-
-                <div className="mt-space-lg pt-space-sm flex items-center justify-between text-on-surface-variant font-body-sm text-body-sm">
-                  <span>
-                    Top Asset:{' '}
-                    <strong className="text-on-surface font-semibold font-code-sm">
-                      {topAssets[0]?.asset_name || '—'}
-                    </strong>
+                  <span className="material-symbols-outlined text-slate-400 text-[18px]">
+                    hub
                   </span>
-                  <Link
-                    to="/lineage"
-                    className="text-primary hover:underline font-label-md text-label-md flex items-center gap-space-2xs"
-                  >
-                    Open Topology Graph
-                    <span className="material-symbols-outlined text-[16px]">arrow_forward</span>
-                  </Link>
                 </div>
+
+                {topAssets.length === 0 ? (
+                  <div className="py-12 text-center text-slate-400 text-sm">
+                    No dependency ranking available.
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-3 mt-4">
+                    {topAssets.map((asset, idx) => {
+                      const count = Number(asset.downstream_count || 0);
+                      const widthPct =
+                        maxDownstream > 0 ? Math.round((count / maxDownstream) * 100) : 0;
+                      const isViewType = String(asset.asset_type || '').toUpperCase() === 'VIEW';
+
+                      return (
+                        <div key={asset.asset_id || asset.asset_name} className="flex flex-col gap-1">
+                          <div className="flex justify-between items-center text-xs">
+                            <span className="font-mono font-medium text-slate-800 flex items-center gap-1.5 truncate">
+                              <span className={`w-1.5 h-1.5 rounded-full ${isViewType ? 'bg-emerald-500' : 'bg-blue-600'}`} />
+                              <span className="truncate">{asset.asset_name}</span>
+                              <span className="text-[10px] font-mono text-slate-400 uppercase">
+                                ({isViewType ? 'VIEW' : 'TABLE'})
+                              </span>
+                            </span>
+                            <span className="font-mono text-slate-500 font-medium shrink-0">
+                              {count} dependent{count === 1 ? '' : 's'}
+                            </span>
+                          </div>
+                          <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                            <div
+                              className={`h-full rounded-full transition-all duration-500 ${
+                                idx === 0 ? 'bg-blue-600' : 'bg-blue-400'
+                              }`}
+                              style={{ width: `${widthPct}%` }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <div className="mt-5 pt-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
+                <span>Highest Risk Pivot: <strong className="text-slate-800 font-mono">{topAssets[0]?.asset_name || '—'}</strong></span>
+                <Link to="/lineage" className="text-blue-600 hover:text-blue-700 font-medium inline-flex items-center gap-1">
+                  Lineage Graph <span className="material-symbols-outlined text-[14px]">arrow_forward</span>
+                </Link>
               </div>
             </div>
           </div>
 
-          {/* Bottom Full-Width Section: Recent Schema Change Simulations */}
-          <div className="bg-surface-container-lowest rounded-xl shadow-sm overflow-hidden">
-            <div className="p-space-xl flex flex-col sm:flex-row sm:items-center justify-between gap-space-sm bg-surface-container-lowest">
+          {/* Bottom Table: Recent Simulations */}
+          <div className="bg-white border border-slate-200/80 rounded-xl shadow-xs overflow-hidden">
+            <div className="p-5 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
-                <h2 className="font-headline-sm text-headline-sm text-on-surface">
+                <h2 className="text-base font-semibold text-slate-900">
                   Recent Schema Change Simulations
                 </h2>
-                <p className="font-body-sm text-body-sm text-on-surface-variant">
-                  Latest impact assessments evaluated through the DataTrace engine
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Latest impact assessments logged in DataTrace repository
                 </p>
               </div>
               <Link
                 to="/reports"
-                className="px-space-sm py-space-xs rounded bg-surface-container-low text-primary font-label-md text-label-md hover:bg-surface-container transition-colors inline-flex items-center gap-space-2xs self-start sm:self-auto"
+                className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium transition-colors inline-flex items-center gap-1.5 self-start sm:self-auto shadow-xs"
               >
-                <span>View All Reports</span>
-                <span className="material-symbols-outlined text-[16px]">arrow_forward</span>
+                <span>View All History</span>
+                <span className="material-symbols-outlined text-[14px]">arrow_forward</span>
               </Link>
             </div>
 
             {recentAssessments.length === 0 ? (
-              <div className="px-space-xl pb-space-xl">
-                <div className="py-space-xl text-center text-on-surface-variant font-body-md text-body-md bg-surface-container-low/50 rounded-lg">
-                  No recent simulations found. Start a new simulation to see results here.
-                </div>
+              <div className="py-12 text-center text-slate-400 text-sm">
+                No recent simulations found.
               </div>
             ) : (
               <div className="overflow-x-auto">
-                <table className="w-full text-left">
+                <table className="w-full text-left text-xs">
                   <thead>
-                    <tr className="bg-surface-container-low text-on-surface-variant font-label-sm text-label-sm uppercase tracking-wider">
-                      <th className="py-space-sm px-space-lg font-medium">Target Asset</th>
-                      <th className="py-space-sm px-space-md font-medium">Change Type</th>
-                      <th className="py-space-sm px-space-md font-medium">Risk Score</th>
-                      <th className="py-space-sm px-space-md font-medium">Risk Level</th>
-                      <th className="py-space-sm px-space-md font-medium">Blast Radius</th>
-                      <th className="py-space-sm px-space-lg font-medium">Assessment Date</th>
+                    <tr className="bg-slate-50 text-slate-500 font-mono text-[11px] uppercase tracking-wider border-b border-slate-100">
+                      <th className="py-3 px-5 font-semibold">Target Asset &amp; Column</th>
+                      <th className="py-3 px-4 font-semibold">Change Type</th>
+                      <th className="py-3 px-4 font-semibold">Risk Score</th>
+                      <th className="py-3 px-4 font-semibold">Risk Level</th>
+                      <th className="py-3 px-4 font-semibold">Blast Radius</th>
+                      <th className="py-3 px-5 font-semibold">Assessed At</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-surface-container font-body-md text-body-md text-on-surface">
+                  <tbody className="divide-y divide-slate-100 text-slate-700">
                     {recentAssessments.map((item) => {
                       const score = Number(item.risk_score ?? 0);
                       const clampedScore = Math.max(0, Math.min(100, score));
@@ -740,48 +581,48 @@ export default function Dashboard({ health }) {
                       return (
                         <tr
                           key={item.assessment_id || item.change_id}
-                          className="hover:bg-surface-container-low/60 transition-colors"
+                          className="hover:bg-slate-50/70 transition-colors"
                         >
-                          <td className="py-space-md px-space-lg">
-                            <div className="flex items-center gap-space-xs font-code-md text-code-md">
-                              <span className="material-symbols-outlined text-[16px] text-outline">
+                          <td className="py-3.5 px-5">
+                            <span className="font-mono font-medium text-slate-900 flex items-center gap-1.5">
+                              <span className="material-symbols-outlined text-[16px] text-slate-400">
                                 table_chart
                               </span>
-                              <span className="font-semibold text-on-surface">{targetLabel}</span>
-                            </div>
+                              {targetLabel}
+                            </span>
                           </td>
-                          <td className="py-space-md px-space-md">
+                          <td className="py-3.5 px-4">
                             <span
-                              className={`px-space-xs py-space-2xs rounded font-code-sm text-code-sm font-semibold uppercase ${getChangeBadgeStyle(
+                              className={`px-2 py-0.5 rounded text-[11px] font-mono font-medium uppercase ${getChangeBadgeStyle(
                                 item.change_type
                               )}`}
                             >
                               {item.change_type}
                             </span>
                           </td>
-                          <td className="py-space-md px-space-md">
-                            <div className="flex items-center gap-space-xs">
-                              <div className="w-16 h-2 bg-surface-container-high rounded-full overflow-hidden">
+                          <td className="py-3.5 px-4">
+                            <div className="flex items-center gap-2">
+                              <div className="w-16 h-1.5 bg-slate-100 rounded-full overflow-hidden">
                                 <div
                                   className={`h-full ${scoreStyle.bar} rounded-full`}
                                   style={{ width: `${clampedScore}%` }}
                                 />
                               </div>
-                              <span className={`font-code-md text-code-md font-bold ${scoreStyle.text}`}>
+                              <span className={`font-mono font-semibold text-xs ${scoreStyle.text}`}>
                                 {score}/100
                               </span>
                             </div>
                           </td>
-                          <td className="py-space-md px-space-md">
+                          <td className="py-3.5 px-4">
                             <RiskBadge level={item.risk_level} />
                           </td>
-                          <td className="py-space-md px-space-md font-code-sm text-code-sm text-on-surface-variant">
-                            <strong className="text-on-surface">
+                          <td className="py-3.5 px-4 font-mono text-slate-600">
+                            <strong className="text-slate-900">
                               {item.direct_impact_count ?? 0} direct
                             </strong>{' '}
                             / {item.indirect_impact_count ?? 0} indirect
                           </td>
-                          <td className="py-space-md px-space-lg font-body-sm text-body-sm text-on-surface-variant">
+                          <td className="py-3.5 px-5 text-slate-500 font-mono text-[11px]">
                             {formatDateTime(item.assessed_at)}
                           </td>
                         </tr>

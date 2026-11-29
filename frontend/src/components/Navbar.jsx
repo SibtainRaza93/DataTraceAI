@@ -9,45 +9,45 @@ export default function Navbar({
   const targetDbName = health?.databases?.target?.database || health?.database;
 
   return (
-    <header className="fixed top-0 left-0 lg:left-[260px] right-0 h-16 bg-surface-container-lowest/90 backdrop-blur-xl shadow-[0_1px_8px_rgba(0,0,0,0.04)] z-40 flex items-center justify-between px-space-lg lg:px-space-xl">
+    <header className="fixed top-0 left-0 lg:left-[260px] right-0 h-16 bg-white border-b border-slate-200 z-40 flex items-center justify-between px-4 sm:px-6 lg:px-8">
       {/* Left: Mobile Menu + Breadcrumb */}
-      <div className="flex items-center gap-space-md min-w-0">
+      <div className="flex items-center gap-3 min-w-0">
         <button
           type="button"
           onClick={onOpenSidebar}
-          className="lg:hidden p-space-xs rounded hover:bg-surface-container-low text-on-surface"
+          className="lg:hidden p-1.5 rounded-lg text-slate-500 hover:text-slate-800 hover:bg-slate-100 transition-colors"
           aria-label="Open navigation menu"
         >
           <span className="material-symbols-outlined text-[20px]">menu</span>
         </button>
 
-        <div className="flex items-center gap-space-xs font-label-md text-label-md text-on-surface-variant min-w-0">
-          <span className="font-headline-sm text-headline-sm text-on-surface truncate">
+        <div className="flex items-center gap-2 text-sm text-slate-500 min-w-0">
+          <span className="font-medium text-slate-400 hover:text-slate-600 transition-colors hidden sm:inline">
             DataTrace AI
           </span>
-          <span className="text-outline">/</span>
-          <span className="font-label-md text-label-md text-on-surface-variant bg-surface-container-high px-space-xs py-space-2xs rounded truncate">
+          <span className="text-slate-300 hidden sm:inline">/</span>
+          <span className="font-semibold text-slate-800 truncate">
             {pageTitle}
           </span>
         </div>
       </div>
 
-      {/* Right: Real DB Health Status + Refresh */}
-      <div className="flex items-center gap-space-md shrink-0">
+      {/* Right: DB Health Status + Refresh */}
+      <div className="flex items-center gap-3 shrink-0">
         {healthLoading ? (
-          <div className="hidden md:flex items-center gap-space-2xs px-space-sm py-space-2xs rounded bg-surface-container-low font-code-sm text-code-sm text-on-surface-variant">
-            <span className="w-2 h-2 rounded-full bg-outline animate-pulse" />
-            <span>Checking connection...</span>
+          <div className="hidden sm:flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-100 text-xs font-mono text-slate-600 border border-slate-200">
+            <span className="w-2 h-2 rounded-full bg-slate-400 animate-pulse" />
+            <span>Checking DB pool...</span>
           </div>
         ) : isConnected ? (
-          <div className="hidden md:flex items-center gap-space-2xs px-space-sm py-space-2xs rounded bg-surface-container-low font-code-sm text-code-sm text-secondary">
-            <span className="w-2 h-2 rounded-full bg-secondary animate-pulse" />
+          <div className="hidden sm:flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 text-xs font-mono font-medium text-emerald-700 border border-emerald-200">
+            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
             <span>Connected: {targetDbName}</span>
           </div>
         ) : (
-          <div className="hidden md:flex items-center gap-space-2xs px-space-sm py-space-2xs rounded bg-error-container/60 font-code-sm text-code-sm text-on-error-container">
-            <span className="w-2 h-2 rounded-full bg-error" />
-            <span>Backend Disconnected</span>
+          <div className="hidden sm:flex items-center gap-1.5 px-3 py-1 rounded-full bg-rose-50 text-xs font-mono font-medium text-rose-700 border border-rose-200">
+            <span className="w-2 h-2 rounded-full bg-rose-500" />
+            <span>DB Disconnected</span>
           </div>
         )}
 
@@ -55,16 +55,16 @@ export default function Navbar({
           type="button"
           onClick={onRefreshHealth}
           disabled={healthLoading}
-          className="flex items-center gap-space-2xs px-space-sm py-space-2xs rounded bg-surface-container-low hover:bg-surface-container hover:text-on-surface text-on-surface-variant font-label-md text-label-md transition-colors disabled:opacity-60"
+          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-600 hover:text-slate-900 hover:bg-slate-50 text-xs font-medium transition-colors shadow-xs disabled:opacity-60"
         >
           <span
-            className={`material-symbols-outlined text-[18px] ${
+            className={`material-symbols-outlined text-[16px] text-slate-500 ${
               healthLoading ? 'animate-spin' : ''
             }`}
           >
             refresh
           </span>
-          <span className="hidden sm:inline">Refresh Status</span>
+          <span className="hidden md:inline">Refresh</span>
         </button>
       </div>
     </header>
