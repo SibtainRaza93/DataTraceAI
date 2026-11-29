@@ -9,3 +9,51 @@ dist/
 build/
 .DS_Store
 *.log
+
+# Node.js dependencies
+node_modules/
+
+# Environment variables and credentials
+.env
+.env.*
+!.env.example
+
+# Frontend build files
+dist/
+build/
+.vite/
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Testing
+coverage/
+
+# Python (if used)
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Database backups
+*.dump
+*.backup
+
+# IDE settings
+.vscode/
+.idea/
+.antigravity/
+
+# Operating system files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Temporary files
+*.tmp
+*.swp
+temp/
