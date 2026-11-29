@@ -1,7 +1,7 @@
 # DataTrace AI — REST API Contract (`API_CONTRACT.md`)
 
-> **Status:** **PHASE 5 IMPLEMENTATION COMPLETE**
-> Sections 2–7 are implemented and tested. Section 8 (Reports, Dashboard) is **PLANNED** — not yet implemented.
+> **Status:** **PHASE 6 IMPLEMENTATION COMPLETE (BACKEND FINALIZED)**
+> All backend endpoints (Sections 2–8) are implemented and tested.
 
 ---
 
@@ -609,11 +609,152 @@ $$\text{Risk Score} = \text{ROUND}(0.40 \times \text{severity} + 0.35 \times \ma
 
 ---
 
-## 8. Reports & Dashboard — PLANNED (Not Yet Implemented)
+## 8. Reports & Dashboard — IMPLEMENTED (`/api/reports`, `/api/dashboard`)
 
-> `GET /api/reports` — Paginated history of past analysis runs.
-> `GET /api/reports/:id` — Full details for one analysis run.
-> `GET /api/dashboard` — Aggregate stats, risk distribution, top-critical assets.
+### 8.1 `GET /api/reports`
+- **Purpose:** Retrieve paginated history of saved simulation assessments (`risk_assessments` joined with `proposed_changes`), ordered newest first.
+- **Query Params:**
+  - `risk_level` — optional (`"LOW"` | `"MEDIUM"` | `"HIGH"`)
+  - `change_type` — optional (`"ADD_COLUMN"` | `"DELETE_COLUMN"` | `"RENAME_COLUMN"` | `"MODIFY_TYPE"`)
+  - `limit` — optional integer `1..100` (default `20`)
+  - `offset` — optional integer `>= 0` (default `0`)
+- **200 OK:**
+  ```json
+  {
+    "success": true,
+    "data": {
+      "total": 3,
+      "limit": 20,
+      "offset": 0,
+      "reports": [
+        {
+          "assessment_id": 3,
+          "change_id": 3,
+          "source_id": 1,
+          "source_name_snapshot": "ecommerce_db",
+          "target_asset_id": 1,
+          "target_schema_name": "public",
+          "target_asset_name": "customers",
+          "target_column_id": 1,
+          "target_column_name": "customer_id",
+          "change_type": "DELETE_COLUMN",
+          "risk_score": 86,
+          "risk_level": "HIGH",
+          "direct_impact_count": 2,
+          "indirect_impact_count": 3,
+          "total_impact_count": 5,
+          "max_traversal_depth": 2,
+          "summary": "DELETE_COLUMN on public.customers.customer_id potentially impacts 5 downstream asset(s) (2 direct, 3 indirect) with HIGH risk (Score: 86/100).",
+          "proposed_by": "system",
+          "assessed_at": "2026-11-29T03:05:00.000Z"
+        }
+      ]
+    }
+  }
+  ```
+- **400:** `VALIDATION_ERROR` (invalid `risk_level`, `change_type`, `limit`, or `offset`)
+
+### 8.2 `GET /api/reports/:id`
+- **Purpose:** Retrieve complete saved assessment details using `assessment_id`, including `proposed_changes` metadata, `score_breakdown`, `recommendations`, and all `impacted_assets`.
+- **Path Params:** `id` (positive integer — `assessment_id`)
+- **200 OK:**
+  ```json
+  {
+    "success": true,
+    "data": {
+      "assessment": {
+        "assessment_id": 3,
+        "change_id": 3,
+        "source_id": 1,
+        "source_name_snapshot": "ecommerce_db",
+        "target_asset_id": 1,
+        "target_schema_name": "public",
+        "target_asset_name": "customers",
+        "target_column_id": 1,
+        "target_column_name": "customer_id",
+        "change_type": "DELETE_COLUMN",
+        "change_details": {
+          "previous_data_type": "integer",
+          "is_nullable": false
+        },
+        "rationale": "Phase 5 automated live verification",
+        "proposed_by": "system",
+        "status": "ANALYZED",
+        "proposed_at": "2026-11-29T03:05:00.000Z",
+        "risk_score": 86,
+        "risk_level": "HIGH",
+        "direct_impact_count": 2,
+        "indirect_impact_count": 3,
+        "total_impact_count": 5,
+        "max_traversal_depth": 2,
+        "score_breakdown": {},
+        "recommendations": [],
+        "summary": "...",
+        "assessed_at": "2026-11-29T03:05:00.000Z"
+      },
+      "impacted_assets": [
+        {
+          "impact_id": 11,
+          "assessment_id": 3,
+          "asset_id": 8,
+          "asset_schema_name": "public",
+          "asset_name": "order_fulfillment_summary",
+          "asset_type_snapshot": "VIEW",
+          "criticality_snapshot": "MEDIUM",
+          "impact_type": "DIRECT",
+          "hop_distance": 1,
+          "dependency_path": ["public.customers", "public.order_fulfillment_summary"],
+          "impact_reason": "...",
+          "created_at": "2026-11-29T03:05:00.000Z"
+        }
+      ]
+    }
+  }
+  ```
+- **400:** `VALIDATION_ERROR` (non-integer id)
+- **404:** `REPORT_NOT_FOUND`
+
+### 8.3 `GET /api/dashboard`
+- **Purpose:** Return aggregate statistics from `datatrace_db`: active asset/column counts, active dependency counts, simulation counts, risk distribution, top 5 most-depended-upon assets, and 5 most recent assessments.
+- **200 OK:**
+  ```json
+  {
+    "success": true,
+    "data": {
+      "asset_stats": {
+        "total_assets": 8,
+        "tables": 7,
+        "views": 1,
+        "total_columns": 42
+      },
+      "dependency_stats": {
+        "total_dependencies": 11,
+        "foreign_keys": 7,
+        "view_references": 4,
+        "manual": 0
+      },
+      "simulation_stats": {
+        "total_simulations": 3,
+        "risk_distribution": {
+          "HIGH": 2,
+          "MEDIUM": 0,
+          "LOW": 1
+        }
+      },
+      "top_critical_assets": [
+        {
+          "asset_id": 4,
+          "schema_name": "public",
+          "asset_name": "orders",
+          "asset_type": "TABLE",
+          "criticality": "MEDIUM",
+          "downstream_count": 4
+        }
+      ],
+      "recent_assessments": []
+    }
+  }
+  ```
 
 ---
 

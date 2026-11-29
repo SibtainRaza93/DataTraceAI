@@ -17,11 +17,11 @@ const appPool = new Pool(createPoolConfig("APP_DB"));
 const targetPool = new Pool(createPoolConfig("TARGET_DB"));
 
 appPool.on("error", (err) => {
-    console.error("Unexpected PostgreSQL appPool error:", err.message);
+    console.error("Unexpected PostgreSQL appPool error:", err.code || err.name || "Error");
 });
 
 targetPool.on("error", (err) => {
-    console.error("Unexpected PostgreSQL targetPool error:", err.message);
+    console.error("Unexpected PostgreSQL targetPool error:", err.code || err.name || "Error");
 });
 
 /**
@@ -48,7 +48,7 @@ async function withTransaction(callback) {
         try {
             await client.query("ROLLBACK");
         } catch (rollbackError) {
-            console.error("PostgreSQL appPool rollback error:", rollbackError.message);
+            console.error("PostgreSQL appPool rollback error:", rollbackError.code || rollbackError.name || "Error");
         }
         throw error;
     } finally {
@@ -80,7 +80,7 @@ async function withTargetReadOnly(callback) {
         try {
             await client.query("ROLLBACK");
         } catch (rollbackError) {
-            console.error("PostgreSQL targetPool rollback error:", rollbackError.message);
+            console.error("PostgreSQL targetPool rollback error:", rollbackError.code || rollbackError.name || "Error");
         }
         throw error;
     } finally {

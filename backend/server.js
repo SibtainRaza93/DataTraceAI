@@ -8,6 +8,8 @@ const connectionRoutes = require("./routes/connectionRoutes");
 const assetRoutes = require("./routes/assetRoutes");
 const lineageRoutes = require("./routes/lineageRoutes");
 const impactRoutes = require("./routes/impactRoutes");
+const reportRoutes = require("./routes/reportRoutes");
+const { getDashboardHandler } = require("./controllers/reportController");
 const { notFoundHandler, errorHandler } = require("./middleware/errorHandler");
 
 const app = express();
@@ -39,7 +41,7 @@ async function checkPoolHealth(poolInstance, label) {
             }
         };
     } catch (error) {
-        console.error(`Database health error (${label}):`, error.message);
+        console.error(`Database health error (${label}):`, error.code || error.name || "Error");
         return {
             ok: false,
             payload: {
@@ -85,6 +87,8 @@ app.use("/api/connection", connectionRoutes);
 app.use("/api/assets", assetRoutes);
 app.use("/api/lineage", lineageRoutes);
 app.use("/api/impact", impactRoutes);
+app.use("/api/reports", reportRoutes);
+app.get("/api/dashboard", getDashboardHandler);
 
 // Centralized 404 and error handling middleware
 app.use(notFoundHandler);
@@ -127,7 +131,7 @@ async function shutdown(signal) {
         console.log("HTTP server and PostgreSQL pools closed.");
         process.exit(0);
     } catch (error) {
-        console.error("Error during shutdown:", error.message);
+        console.error("Error during shutdown:", error.code || error.name || "Error");
         process.exit(1);
     }
 }

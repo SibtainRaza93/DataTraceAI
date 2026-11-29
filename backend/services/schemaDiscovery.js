@@ -67,7 +67,7 @@ async function getConnectionStatus() {
             )
         ]);
     } catch (error) {
-        console.error("PostgreSQL appPool status error:", error.message);
+        console.error("PostgreSQL appPool status error:", error.code || error.name || "Error");
         throw new AppError(
             500,
             "DB_CONNECTION_ERROR",
@@ -101,7 +101,7 @@ async function getConnectionStatus() {
             };
         });
     } catch (error) {
-        console.error("PostgreSQL targetPool status error:", error.message);
+        console.error("PostgreSQL targetPool status error:", error.code || error.name || "Error");
         throw new AppError(
             500,
             "DB_CONNECTION_ERROR",
