@@ -1,16 +1,21 @@
 const RISK_STYLES = {
+  CRITICAL: {
+    container: 'bg-rose-50 text-rose-700 border border-rose-200',
+    dot: 'bg-rose-500',
+    label: 'CRITICAL',
+  },
   HIGH: {
-    container: 'bg-error-container text-on-error-container',
-    dot: 'bg-error',
+    container: 'bg-rose-50 text-rose-700 border border-rose-200',
+    dot: 'bg-rose-500',
     label: 'HIGH',
   },
   MEDIUM: {
-    container: 'bg-amber-100 text-amber-800',
+    container: 'bg-amber-50 text-amber-700 border border-amber-200',
     dot: 'bg-amber-500',
     label: 'MEDIUM',
   },
   LOW: {
-    container: 'bg-emerald-50 text-emerald-700',
+    container: 'bg-emerald-50 text-emerald-700 border border-emerald-200',
     dot: 'bg-emerald-500',
     label: 'LOW',
   },
@@ -22,7 +27,7 @@ export default function RiskBadge({ level = 'LOW', className = '' }) {
 
   return (
     <span
-      className={`inline-flex items-center gap-1.5 px-space-xs py-0.5 rounded-full font-code-sm font-semibold uppercase ${style.container} ${className}`}
+      className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-mono font-medium tracking-wide ${style.container} ${className}`}
     >
       <span className={`w-1.5 h-1.5 rounded-full ${style.dot}`} />
       {style.label}
