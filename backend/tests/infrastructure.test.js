@@ -7,7 +7,8 @@ const {
     targetPool,
     withTransaction,
     withTargetReadOnly,
-    closePools
+    closePools,
+    createPoolConfig
 } = require("../config/db");
 const { AppError, errorHandler } = require("../middleware/errorHandler");
 const {
@@ -344,6 +345,42 @@ describe("Backend Core Infrastructure (Dual Pools)", () => {
                     testServer.closeAllConnections();
                 }
             });
+        }
+    });
+
+    it("15. createPoolConfig supports environment-controlled SSL configuration", () => {
+        const origAppSsl = process.env.APP_DB_SSL;
+        const origTargetSsl = process.env.TARGET_DB_SSL;
+
+        try {
+            // Disabled or absent
+            delete process.env.APP_DB_SSL;
+            const configDefault = createPoolConfig("APP_DB");
+            assert.equal(configDefault.ssl, undefined);
+
+            process.env.APP_DB_SSL = "false";
+            const configFalse = createPoolConfig("APP_DB");
+            assert.equal(configFalse.ssl, undefined);
+
+            // Enabled
+            process.env.APP_DB_SSL = "true";
+            const configTrue = createPoolConfig("APP_DB");
+            assert.deepEqual(configTrue.ssl, { rejectUnauthorized: true });
+
+            process.env.TARGET_DB_SSL = "true";
+            const configTargetTrue = createPoolConfig("TARGET_DB");
+            assert.deepEqual(configTargetTrue.ssl, { rejectUnauthorized: true });
+        } finally {
+            if (origAppSsl !== undefined) {
+                process.env.APP_DB_SSL = origAppSsl;
+            } else {
+                delete process.env.APP_DB_SSL;
+            }
+            if (origTargetSsl !== undefined) {
+                process.env.TARGET_DB_SSL = origTargetSsl;
+            } else {
+                delete process.env.TARGET_DB_SSL;
+            }
         }
     });
 });
