@@ -1,52 +1,20 @@
-@import "tailwindcss";
-
-@theme {
-  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-
-  --color-canvas: #f8fafc;
-  --color-surface: #ffffff;
-  --color-surface-subtle: #f1f5f9;
-  --color-border-default: #e2e8f0;
-
-  --color-ink: #1e293b;
-  --color-ink-muted: #64748b;
-
-  --color-brand: #2563eb;
-  --color-brand-hover: #1d4ed8;
-  --color-brand-soft: #eff6ff;
-  --color-brand-border: #bfdbfe;
-
-  --color-risk-low: #16a34a;
-  --color-risk-low-bg: #f0fdf4;
-  --color-risk-low-border: #bbf7d0;
-
-  --color-risk-medium: #d97706;
-  --color-risk-medium-bg: #fffbeb;
-  --color-risk-medium-border: #fde68a;
-
-  --color-risk-high: #dc2626;
-  --color-risk-high-bg: #fef2f2;
-  --color-risk-high-border: #fecaca;
-}
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
 
 @layer base {
-  html {
-    color-scheme: light;
+  html,
+  body {
+    margin: 0;
+    padding: 0;
   }
 
   body {
-    font-family: var(--font-sans);
-    background-color: var(--color-canvas);
-    color: var(--color-ink);
-    overflow-x: hidden;
+    overscroll-behavior: none;
   }
+}
 
-  a:focus-visible,
-  button:focus-visible,
-  input:focus-visible,
-  select:focus-visible,
-  [tabindex]:focus-visible {
-    outline: 2px solid var(--color-brand);
-    outline-offset: 2px;
-  }
+.material-symbols-outlined {
+  font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 20;
+  user-select: none;
 }
