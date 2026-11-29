@@ -2,12 +2,14 @@
 
 ## 1. Database Architecture Overview
 
-DataTrace AI uses a **two-database architecture** running on PostgreSQL 19.0 (`localhost:5432`) to enforce strict separation between application metadata and the inspected target database:
+DataTrace AI uses a **PostgreSQL-only two-database architecture** running on PostgreSQL 19.0 (`localhost:5432`, compatible with PostgreSQL 15+) to enforce strict separation between application metadata and inspected target databases:
 
 | Database | Purpose | Backend Role | Access Level |
 | :--- | :--- | :--- | :--- |
-| `datatrace_db` | Internal application database storing registered sources, discovered metadata, lineage edges, simulated changes, risk assessments, impacted assets, and audit logs. | `datatrace_app` | Controlled Read/Write (`SELECT`, `INSERT`, `UPDATE`, `DELETE` on 7 core tables; append-only `SELECT`, `INSERT` on `audit_logs`; sequence `USAGE`/`SELECT`; no DDL, no ownership) |
-| `ecommerce_db` | Fictional e-commerce target database used for schema discovery, dependency graph construction, and impact simulation. | `datatrace_reader` | Strictly Read-Only (`SELECT` on tables/views and catalog metadata; no writes, no DDL, no ownership) |
+| `datatrace_db` | Internal application database storing registered PostgreSQL sources, discovered metadata, lineage edges, simulated changes, risk assessments, impacted assets, audit logs, and Phase 2 SQL modules (`functions.sql`, `joins.sql`, `transactions.sql`, `triggers.sql`, `views.sql`). | `datatrace_app` | Controlled Read/Write (`SELECT`, `INSERT`, `UPDATE`, `DELETE` on 7 core tables; append-only `SELECT`, `INSERT` on `audit_logs`; `SELECT`-only on the 7 reporting views; `EXECUTE` on 4 database functions; sequence `USAGE`/`SELECT`; no DDL, no ownership) |
+| `ecommerce_db` | Fictional e-commerce demonstration target database used for PostgreSQL schema discovery, dependency graph construction, and non-destructive impact simulation. | `datatrace_reader` | Strictly Read-Only (`SELECT` on tables/views and catalog metadata; no writes, no DDL, no ownership) |
+
+> **Scope Note**: Target source connectivity is **PostgreSQL-only** (`db_engine = 'POSTGRESQL'`) for dynamic registration and schema discovery. The schema layer is complemented by implemented and standalone-verified Phase 2 SQL modules in `database/` ([functions.sql](database/functions.sql), [joins.sql](database/joins.sql), [transactions.sql](database/transactions.sql), [triggers.sql](database/triggers.sql), and [views.sql](database/views.sql)) without changing the agreed application scope.
 
 ### Core Architectural Principles
 
@@ -740,29 +742,72 @@ When the backend re-runs schema discovery on a data source:
 
 ### 9.4 Connection Pools, Transactions & Query Rules
 
-1. **Two Connection Pools**:
-   - `appPool` connects to `datatrace_db` using `APP_DB_*` (`datatrace_app`).
-   - `targetPool` connects to `ecommerce_db` (or the registered source) using `db_username` and an **allowlist-validated** password lookup for `credential_env_key`.
-2. **Parameterized Discovery Queries**: Always pass schema/table filters using `$1`, `$2` bind parameters (see Query 9 in [database/discovery_queries.sql](database/discovery_queries.sql)).
-3. **Transactions**:
-   - Wrap metadata discovery sync (`data_assets`, `asset_columns`, `asset_dependencies`, `audit_logs`) inside `BEGIN ... COMMIT` on `appPool`.
-   - Wrap simulation persistence (`proposed_changes`, `risk_assessments`, `impacted_assets`, `audit_logs`) inside `BEGIN ... COMMIT` on `appPool`.
-4. **Cycle-Safe BFS Traversal**: Maintain a `visited` set of `asset_id`s in `impactAnalyzer.js` and exclude the starting asset from downstream counts.
-5. **No Business Data Queries**: Backend discovery code must only execute queries against `pg_catalog` and `information_schema` on `targetPool`.
+1. **Separate Internal R/W & Target R/O Connection Pools**:
+   - `appPool` connects to `datatrace_db` using `APP_DB_*` (`datatrace_app` — controlled read/write, append-only `audit_logs`, `SELECT`-only reporting views, `EXECUTE` on helper functions).
+   - Dynamic target pools connect **only** to PostgreSQL target databases (`db_engine = 'POSTGRESQL'`, starting with `ecommerce_db`) using `db_username` (such as `datatrace_reader`) and an **allowlist-validated** `credential_env_key` lookup for the target password.
+2. **Parameterized SQL Queries**: Always pass dynamic values (source filters, schema/table names, asset IDs, simulation inputs) using `$1`, `$2`, ... bind parameters (see Query 9 in [database/discovery_queries.sql](database/discovery_queries.sql))—never string interpolation.
+3. **Single Checked-Out Client Per Transaction**:
+   - Acquire one dedicated client (`const client = await appPool.connect()`) for every multi-statement write workflow (`BEGIN ... COMMIT`, with `ROLLBACK` on error and `client.release()` in `finally`). Never execute transactional steps across independent `appPool.query(...)` calls (see [database/transactions.sql](database/transactions.sql)).
+   - Wrap metadata discovery sync (`data_assets`, `asset_columns`, `asset_dependencies`, `audit_logs`) and simulation persistence (`proposed_changes`, `risk_assessments`, `impacted_assets`, `audit_logs`) in atomic transactions.
+4. **Trigger-Enforced Integrity Rules for Backend Writes**:
+   - **Active & Same-Source Validation**: New `proposed_changes` rows require a valid `source_id` and a non-`NULL`, active (`is_active = TRUE`), same-source `target_asset_id`. New `impacted_assets` rows require a valid, active, same-source `asset_id` matching the parent simulation's `source_id`.
+   - **Target Column Rules by `change_type`**: `ADD_COLUMN` requires `target_column_id IS NULL` (with non-empty `target_column_name`); `DELETE_COLUMN`, `RENAME_COLUMN`, and `MODIFY_TYPE` require a non-`NULL`, active `target_column_id` belonging to `target_asset_id`.
+   - **Append-Only `audit_logs`**: Backend code may only `SELECT` and `INSERT` into `audit_logs` (or query `public.v_audit_history`); `UPDATE`, `DELETE`, and `TRUNCATE` are blocked by both role privileges (`SQLSTATE 42501`) and database triggers.
+   - **Immutable Ownership References**: Once created, `data_assets.source_id`, `asset_columns.asset_id`, `risk_assessments.change_id`, `proposed_changes.{source_id, target_asset_id, target_column_id, change_type}`, and `impacted_assets.{assessment_id, asset_id}` cannot be reassigned by updates (only PostgreSQL `ON DELETE SET NULL` cleanup can clear nullable historical FKs).
+5. **No Actual Target DDL & No Credential Exposure**: Never run DDL or write operations against `ecommerce_db` or any registered target source during simulation. Never expose `db_username`, `credential_env_key`, passwords, connection strings, or raw secrets in API responses, error payloads, `audit_logs.details`, or reporting views (which intentionally project only safe non-credential source metadata).
+6. **Cycle-Safe BFS Traversal & Catalog-Only Discovery**: Maintain a `visited` set of `asset_id`s in `impactAnalyzer.js` (excluding the starting asset from downstream counts), and query only `pg_catalog` and `information_schema` on target pools.
 
 ---
 
 ## 10. SQL Execution Order
 
-Execute scripts in this exact order as PostgreSQL admin (except Step 6 verification, which can also run as `datatrace_reader`):
+Execute scripts in this exact order using **pgAdmin 4 Query Tool** (or `psql`), matching the required database and PostgreSQL user for every step:
 
-1. Ensure both empty databases exist (`datatrace_db` and `ecommerce_db`).
-2. Run [database/schema.sql](database/schema.sql) on `datatrace_db`.
-3. Run [database/demo_company.sql](database/demo_company.sql) on `ecommerce_db`.
-4. Run [database/sample_data.sql](database/sample_data.sql) on `ecommerce_db`.
-5. Run [database/roles.sql](database/roles.sql) section by section:
-   - Section 1 on `postgres` (then set local passwords via `ALTER ROLE`).
-   - Section 2 on `datatrace_db`.
-   - Section 3 on `ecommerce_db`.
-   - Section 4 verification queries in their respective databases.
-6. Run [database/discovery_queries.sql](database/discovery_queries.sql) on `ecommerce_db` (connected as `datatrace_reader` or admin) to verify metadata discovery.
+| Order | Step / Script | Target Database | User / Role | Notes |
+| :---: | :--- | :--- | :--- | :--- |
+| **1** | Database creation (`CREATE DATABASE datatrace_db;`, `CREATE DATABASE ecommerce_db;`) | `postgres` | PostgreSQL admin | Run one statement at a time if databases do not yet exist |
+| **2** | Role creation ([database/roles.sql](database/roles.sql), Section 1 + local `ALTER ROLE ... WITH PASSWORD`) | `postgres` | PostgreSQL admin | Creates `datatrace_app` and `datatrace_reader`; set strong local passwords outside Git |
+| **3** | Internal schema ([database/schema.sql](database/schema.sql)) | `datatrace_db` | PostgreSQL admin | Installs the 8 internal tables and 13 indexes |
+| **4** | Demo company schema ([database/demo_company.sql](database/demo_company.sql)) | `ecommerce_db` | PostgreSQL admin | Installs 7 e-commerce tables, 7 FK indexes, and `order_fulfillment_summary` view |
+| **5** | Demo sample data ([database/sample_data.sql](database/sample_data.sql)) | `ecommerce_db` | PostgreSQL admin | Seeds 126 fictional sample rows idempotently |
+| **6** | Role permissions ([database/roles.sql](database/roles.sql), Sections 2, 3, and 4 verification) | Section 2 on `datatrace_db`; Section 3 on `ecommerce_db`; Section 4 on respective DBs | PostgreSQL admin | Applies `PUBLIC` hardening, table/sequence grants, and append-only `audit_logs` rules |
+| **7** | Discovery verification ([database/discovery_queries.sql](database/discovery_queries.sql)) | `ecommerce_db` | `datatrace_reader` (or PostgreSQL admin) | Verifies catalog-only discovery queries against `ecommerce_db` |
+| **8** | Functions ([database/functions.sql](database/functions.sql)) | `datatrace_db` | PostgreSQL admin | Installs 4 `STABLE SECURITY INVOKER` functions and grants `EXECUTE` to `datatrace_app` |
+| **9** | Triggers ([database/triggers.sql](database/triggers.sql)) | `datatrace_db` | PostgreSQL admin | Validates `current_database() = 'datatrace_db'`; installs 5 trigger functions and 11 triggers |
+| **10** | Reporting views ([database/views.sql](database/views.sql)) | `datatrace_db` | PostgreSQL admin | Validates `current_database() = 'datatrace_db'`; installs 7 `security_invoker=true` views with `SELECT`-only access for `datatrace_app` |
+
+> **Important Re-Execution Warning (`roles.sql` vs. `views.sql`)**: Section 2 of [database/roles.sql](database/roles.sql) executes `GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO datatrace_app` (which in PostgreSQL includes views). If you re-run Section 2 of `roles.sql` **after** installing [database/views.sql](database/views.sql), write privileges (`INSERT`, `UPDATE`, `DELETE`) are re-granted on the views, so you **must re-run [database/views.sql](database/views.sql) immediately afterward** to revoke write/DDL privileges and restore `SELECT`-only view permissions.
+
+---
+
+## 11. Advanced SQL Modules & Testing Status
+
+### 11.1 Implemented Advanced SQL Modules (`datatrace_db`)
+
+| Module | Objects / Patterns | Purpose & Security Model |
+| :--- | :--- | :--- |
+| [database/functions.sql](database/functions.sql) | **4 `STABLE SECURITY INVOKER` functions**: `public.get_source_summary(INTEGER)`, `public.get_asset_dependencies(INTEGER, INTEGER)`, `public.get_downstream_assets(INTEGER, INTEGER)`, `public.get_risk_summary(INTEGER)` | Source summaries, direct lineage inspection, cycle-safe iterative PL/pgSQL BFS downstream traversal, and simulation risk aggregation; `PUBLIC` revoked, `EXECUTE` granted to `datatrace_app`. |
+| [database/joins.sql](database/joins.sql) | **8 reporting queries** | Demonstrates `INNER JOIN`, `LEFT JOIN`, `RIGHT JOIN`, `FULL OUTER JOIN`, `SELF JOIN`, Multi-Table `JOIN`, `JOIN + GROUP BY`, and `JOIN + Aggregation` with snapshot preservation and join-multiplication prevention. |
+| [database/transactions.sql](database/transactions.sql) | **5 transaction patterns** | Node.js `pg` single-client rules + 3 commented production templates (`Example 1`: atomic discovery sync with `FOR UPDATE` serialization and `MANUAL` edge preservation; `Example 2`: atomic simulation persistence; `Example 3`: criticality update + audit log) + 2 executable rolled-back demos (`Example 4`: full `ROLLBACK`; `Example 5`: `SAVEPOINT` / `ROLLBACK TO SAVEPOINT`). |
+| [database/triggers.sql](database/triggers.sql) | **5 `SECURITY INVOKER` trigger functions & 11 triggers** | `current_database()` guard, automatic `updated_at` timestamps across 4 metadata tables, privilege + trigger-level append-only `audit_logs` protection, `proposed_changes` and `impacted_assets` integrity enforcement, and parent ownership immutability while preserving historical records on deactivation and `ON DELETE SET NULL`. |
+| [database/views.sql](database/views.sql) | **7 `WITH (security_invoker = true)` views**: `v_source_overview`, `v_asset_catalog`, `v_data_lineage`, `v_simulation_history`, `v_impact_details`, `v_risk_dashboard`, `v_audit_history` | Safe reporting projections omitting `db_username` and `credential_env_key`, with `PUBLIC` revoked and `SELECT`-only grants for `datatrace_app`. |
+
+### 11.2 Automated Database Test Suites & Scope Boundary
+
+All standalone Phase 2 database suites run in `datatrace_db` wrapped inside `BEGIN ... ROLLBACK` (leaving **0 permanent test rows** across all 8 internal tables; note that PostgreSQL `GENERATED ALWAYS AS IDENTITY` sequences advance across rolled-back inserts):
+
+| Suite / Script | Scope Verified | Verified Result (`database/TEST_RESULTS.md`) |
+| :--- | :--- | :--- |
+| [database/test_functions.sql](database/test_functions.sql) | All 4 helper functions, cycle-safe BFS, empty/NULL cases, `SECURITY INVOKER` & grants | **17/17 `[PASS]`** (`160 ms`) |
+| [database/test_joins.sql](database/test_joins.sql) | All 8 JOIN query patterns, snapshot preservation, trigger-compatible fixtures | **11/11 `[PASS]`** (`134 ms`) |
+| [database/transactions.sql](database/transactions.sql) (Examples 4–5) | Full rollback after controlled `check_violation` & `SAVEPOINT` recovery | **4/4 `[PASS]`** (`99 ms`) |
+| [database/test_triggers.sql](database/test_triggers.sql) | All 5 trigger functions & 11 triggers, `updated_at`, append-only audit, 10 negative change checks, ownership protection, `ON DELETE SET NULL` | **10/10 `[PASS]`** (`163 ms`) |
+| [database/test_views.sql](database/test_views.sql) | All 7 views, `security_invoker=true`, `SELECT`-only privileges, 0 `PUBLIC` grants, credential exclusion, aggregation accuracy | **11/11 `[PASS]`** (`211 ms`) |
+| **Combined Phase 2 Total** | **All 5 advanced SQL modules** | **53/53 `[PASS]`** (`767 ms`) |
+
+- **Completed**: Phase 1 schema, sample data, roles/privilege isolation, catalog discovery execution (`116 ms`), and all Phase 2 SQL module installations and standalone rolled-back database test suites (**53/53 `[PASS]`**, **767 ms**).
+- **Pending (Not Yet Executed)**:
+  - Node.js + Express (`pg`) backend integration (`API_CONTRACT.md` and `backend/.env.example` remain placeholder files).
+  - Individual discovery query validation per result set (beyond the full `discovery_queries.sql` execution).
+  - Live runtime verification of the commented production transaction templates (Examples 1–3 in [database/transactions.sql](database/transactions.sql)).
+  - Full end-to-end application testing (React + Express + PostgreSQL).
