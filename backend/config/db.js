@@ -4,13 +4,20 @@ require("dotenv").config({ path: path.resolve(__dirname, "../.env") });
 const { Pool } = require("pg");
 
 function createPoolConfig(prefix) {
-    return {
+    const config = {
         host: process.env[`${prefix}_HOST`],
         port: Number(process.env[`${prefix}_PORT`] || 5432),
         database: process.env[`${prefix}_NAME`],
         user: process.env[`${prefix}_USER`],
         password: process.env[`${prefix}_PASSWORD`]
     };
+
+    const sslEnv = process.env[`${prefix}_SSL`];
+    if (sslEnv && sslEnv.toLowerCase() === "true") {
+        config.ssl = { rejectUnauthorized: true };
+    }
+
+    return config;
 }
 
 const appPool = new Pool(createPoolConfig("APP_DB"));
@@ -99,5 +106,6 @@ module.exports = {
     targetPool,
     withTransaction,
     withTargetReadOnly,
-    closePools
+    closePools,
+    createPoolConfig
 };
